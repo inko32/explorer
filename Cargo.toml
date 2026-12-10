@@ -1,6 +1,6 @@
 [package]
 name = "explorer"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Windows 8 style file explorer for POSIX/Windows — iced spike"
 license = "MIT"
@@ -32,7 +32,7 @@ cpu-render = []
 iced = { git = "https://github.com/iced-rs/iced", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac", default-features = false, features = ["vello-cpu", "crisp", "thread-pool", "svg", "image", "canvas", "advanced"] } # wgpu primary + vello-cpu fallback (D17); pick at runtime via --render
 
 serde = { version = "1", features = ["derive"] }
-serde_yaml = "0.9"  # ribbon.yaml parsing (D12)
+serde_yaml = { package = "yaml_serde", version = "0.10" }
 # Same resvg 0.48 build iced's SVG pipeline uses; the raster-images
 # feature unifies onto it so embedded <image> in SVG decodes (the
 # gray-scaled-faded disabled icons wrap PNGs in a filtered SVG).
