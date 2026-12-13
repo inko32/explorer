@@ -16,9 +16,23 @@ concurrency:
 
 jobs:
   linux:
+    name: linux-x86_64-${{ matrix.variant }}
     # Build on 26.04 against a glibc 2.19 sysroot (Debian 8 jessie) so the
     # binary runs on distros with glibc >= 2.19 rather than requiring 26.04's glibc.
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: wayland
+            artifact: explorer-linux-x86_64
+            features: ""
+          - variant: wayland-wgpu
+            artifact: explorer-linux-x86_64-wgpu
+            features: wgpu
+          - variant: x11-wayland
+            artifact: explorer-linux-x86_64-x11
+            features: x11
     steps:
       - uses: actions/checkout@v7
 
@@ -55,7 +69,7 @@ jobs:
           # --allow-shlib-undefined: host GLib resolves its own glibc symbols at runtime.
           RUSTFLAGS="-L native=/tmp/host-non-glibc-libs -L native=$SYSROOT/usr/lib/x86_64-linux-gnu -C link-arg=-Wl,--sysroot=$SYSROOT -C link-arg=-B$SYSROOT/usr/lib/x86_64-linux-gnu/ -C link-arg=-B$SYSROOT/lib/x86_64-linux-gnu/ -C link-arg=-Wl,--allow-shlib-undefined" \
           CFLAGS="--sysroot=$SYSROOT" \
-          make dist
+          make dist FEATURES="${{ matrix.features }}"
 
       - name: Verify glibc requirement is <= 2.19
         run: |
@@ -64,14 +78,40 @@ jobs:
           test "$(printf 'GLIBC_2.19\n%s\n' "$max_glibc" | sort -V | tail -1)" = "GLIBC_2.19"
 
       - name: Stage Linux artifact
-        run: cp dist/explorer explorer-linux-x86_64
+        run: cp dist/explorer ${{ matrix.artifact }}
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7
         with:
-          name: explorer-linux-x86_64
-          path: explorer-linux-x86_64
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
           if-no-files-found: error
+
+  linux-arm64:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates pkg-config clang lld llvm qemu-user-static
+
+      - name: Build AArch64 musl binary (Wayland + X11)
+        run: make dist-arm64 FEATURES=x11
+
+      - name: Stage AArch64 Linux artifact
+        run: cp dist/arm64/explorer explorer-linux-aarch64-x11
+
+      - name: Upload AArch64 Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: explorer-linux-aarch64-x11
+          path: explorer-linux-aarch64-x11
+          if-no-files-found: error
+
+  # TODO: add an aarch64 glibc Linux build once an aarch64 glibc sysroot is wired up.
 
   windows:
     # Cross-builds with the Makefile's pinned Arch mingw-w64 toolchain.
@@ -103,7 +143,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [linux, windows]
+    needs: [linux, linux-arm64, windows]
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -125,8 +165,14 @@ jobs:
             --generate-notes \
             --verify-tag \
             release/explorer-linux-x86_64 \
+            release/explorer-linux-x86_64-wgpu \
+            release/explorer-linux-x86_64-x11 \
+            release/explorer-linux-aarch64-x11 \
             release/explorer-windows-x86_64.zip || \
           gh release upload "$TAG" \
             release/explorer-linux-x86_64 \
+            release/explorer-linux-x86_64-wgpu \
+            release/explorer-linux-x86_64-x11 \
+            release/explorer-linux-aarch64-x11 \
             release/explorer-windows-x86_64.zip \
             --clobber
