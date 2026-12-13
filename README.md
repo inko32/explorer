@@ -110,6 +110,17 @@ cargo build --release  # your env, your toolchain; artifacts land in the
 CARGO_HOME/RUSTUP_HOME redirection. After that, any cargo command
 (`build`, `check`, `test`, `clippy`, ...) behaves as usual.
 
+### Releases
+
+Pushing a `v*` tag (`git tag v0.1.3 && git push origin v0.1.3`) runs
+`.github/workflows/release.yml`, which builds the Linux and Windows
+(`x86_64-pc-windows-gnu`) release binaries and attaches
+`explorer-linux-x86_64` and `explorer-windows-x86_64.zip` (just
+`explorer.exe`, without `7z.dll`) to the GitHub release.
+
+The Linux release is built on `ubuntu-26.04` against a glibc 2.19 sysroot
+(Debian 8), so it runs on distros with glibc >= 2.19 and GLib >= 2.56.
+
 ## Configuration
 
 All runtime configuration is YAML, overridable per-user under
