@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  # Manual trigger for verifying the build/packaging steps without cutting a release.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    # Build on 26.04 against a glibc 2.19 sysroot (Debian 8 jessie) so the
+    # binary runs on distros with glibc >= 2.19 rather than requiring 26.04's glibc.
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates pkg-config libglib2.0-dev libxkbcommon-dev
+
+      - name: Set up glibc 2.19 sysroot (Debian 8 jessie)
+        run: |
+          SYSROOT=/tmp/jessie-sysroot
+          mkdir -p "$SYSROOT" /tmp/jessie-debs
+          cd /tmp/jessie-debs
+          base=https://archive.debian.org/debian/pool/main
+          curl -fsSLO "$base/g/glibc/libc6_2.19-18+deb8u10_amd64.deb"
+          curl -fsSLO "$base/g/glibc/libc6-dev_2.19-18+deb8u10_amd64.deb"
+          curl -fsSLO "$base/g/gcc-4.9/libgcc1_4.9.2-10+deb8u1_amd64.deb"
+          curl -fsSLO "$base/l/linux/linux-libc-dev_3.16.56-1+deb8u1_amd64.deb"
+          for deb in *.deb; do dpkg -x "$deb" "$SYSROOT"; done
+          # Absolute symlinks bypass --sysroot when found via -L; replace with real files.
+          rm -f "$SYSROOT/usr/lib/x86_64-linux-gnu/libm.so" "$SYSROOT/usr/lib/x86_64-linux-gnu/libdl.so"
+          cp -L "$SYSROOT/lib/x86_64-linux-gnu/libm.so.6" "$SYSROOT/usr/lib/x86_64-linux-gnu/libm.so"
+          cp -L "$SYSROOT/lib/x86_64-linux-gnu/libdl.so.2" "$SYSROOT/usr/lib/x86_64-linux-gnu/libdl.so"
+
+      - name: Build Linux binary
+        run: |
+          # Expose only non-glibc host libs via symlinks so -lc/-lm still come from the sysroot.
+          mkdir -p /tmp/host-non-glibc-libs
+          for lib in gio-2.0 gobject-2.0 glib-2.0 gmodule-2.0 xkbcommon; do
+            ln -sf "/usr/lib/x86_64-linux-gnu/lib${lib}.so" "/tmp/host-non-glibc-libs/lib${lib}.so"
+          done
+          SYSROOT=/tmp/jessie-sysroot
+          # --allow-shlib-undefined: host GLib resolves its own glibc symbols at runtime.
+          RUSTFLAGS="-L native=/tmp/host-non-glibc-libs -L native=$SYSROOT/usr/lib/x86_64-linux-gnu -C link-arg=-Wl,--sysroot=$SYSROOT -C link-arg=-B$SYSROOT/usr/lib/x86_64-linux-gnu/ -C link-arg=-B$SYSROOT/lib/x86_64-linux-gnu/ -C link-arg=-Wl,--allow-shlib-undefined" \
+          CFLAGS="--sysroot=$SYSROOT" \
+          make dist
+
+      - name: Verify glibc requirement is <= 2.19
+        run: |
+          max_glibc=$(readelf --version-info dist/explorer | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "Highest required glibc symbol version: $max_glibc"
+          test "$(printf 'GLIBC_2.19\n%s\n' "$max_glibc" | sort -V | tail -1)" = "GLIBC_2.19"
+
+      - name: Stage Linux artifact
+        run: cp dist/explorer explorer-linux-x86_64
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: explorer-linux-x86_64
+          path: explorer-linux-x86_64
+          if-no-files-found: error
+
+  windows:
+    # Cross-builds with the Makefile's pinned Arch mingw-w64 toolchain.
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates zip
+
+      - name: Build Windows binary (x86_64-pc-windows-gnu)
+        # Note: setup-7z-dll warns when wine/7z is absent; 7z.dll is not needed here.
+        run: make dist-wine
+
+      - name: Package Windows zip (without 7z.dll)
+        run: |
+          (cd dist/wine && zip -q "$GITHUB_WORKSPACE/explorer-windows-x86_64.zip" explorer.exe)
+          ls -lh explorer-windows-x86_64.zip
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: explorer-windows-x86_64.zip
+          path: explorer-windows-x86_64.zip
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [linux, windows]
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: explorer-*
+          path: release
+          merge-multiple: true
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag \
+            release/explorer-linux-x86_64 \
+            release/explorer-windows-x86_64.zip || \
+          gh release upload "$TAG" \
+            release/explorer-linux-x86_64 \
+            release/explorer-windows-x86_64.zip \
+            --clobber
