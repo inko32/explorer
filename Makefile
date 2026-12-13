@@ -472,6 +472,142 @@ dist-wine: build-wine setup-7z-dll setup-upx
 	fi
 	@ls -l $(DIST)/wine/
 
+# --- Linux AArch64 cross-build + minimal musl rootfs -----------------------
+# Same no-root pattern as the Windows block: bootstraps an official Alpine
+# Linux aarch64 minirootfs (SHA256-pinned) into tmpfs and installs the
+# musl/glib/wayland headers + gcc runtime via the rootfs's own apk (run
+# through qemu-aarch64-static). Host clang + lld cross-link against it.
+#
+# IMPORTANT: links musl DYNAMICALLY (-crt-static). Rust's musl default is
+# static, which cannot dlopen — fatal for Wayland/EGL/X11/GIO modules and
+# 7z.so. Running uses the host's binfmt_misc (qemu-aarch64) inside a bwrap
+# mount namespace rooted at $(ARM64_ROOTFS), so no root/chroot is needed.
+TARGET_ARM64  ?= aarch64-unknown-linux-musl
+ALPINE_SERIES ?= v3.25
+ALPINE_VER    ?= 3.25.0
+ALPINE_SHA256 := d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672
+ALPINE_TGZ    := alpine-minirootfs-$(ALPINE_VER)-aarch64.tar.gz
+ALPINE_URL    := https://dl-cdn.alpinelinux.org/alpine/$(ALPINE_SERIES)/releases/aarch64/$(ALPINE_TGZ)
+ARM64_ROOTFS  ?= $(TMPROOT)/aarch64-linux
+ARM64_WRAP    := $(TMPROOT)/aarch64-tools/aarch64-musl-clang
+ARM64_FONTCONF := $(TMPROOT)/aarch64-tools/fonts.conf
+ARM64_BIN     := $(CARGO_TARGET_DIR)/$(TARGET_ARM64)/release/$(BIN)
+ARM64_APK_PKGS := musl-dev glib-dev wayland-dev libxkbcommon-dev libffi-dev zlib-dev gcc
+
+ARM64_CROSS_ENV := \
+	PKG_CONFIG_SYSROOT_DIR=$(ARM64_ROOTFS) \
+	PKG_CONFIG_LIBDIR=$(ARM64_ROOTFS)/usr/lib/pkgconfig:$(ARM64_ROOTFS)/usr/share/pkgconfig \
+	PKG_CONFIG_PATH= \
+	CC_aarch64_unknown_linux_musl=$(ARM64_WRAP) \
+	AR_aarch64_unknown_linux_musl=llvm-ar \
+	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$(ARM64_WRAP) \
+	RUSTFLAGS="-C target-feature=-crt-static"
+
+.PHONY: setup-arm64-toolchain
+setup-arm64-toolchain: setup-env
+	@if ! rustup +$(TOOLCHAIN) target list --installed 2>/dev/null | grep -q "$(TARGET_ARM64)"; then \
+		echo "==> Adding target '$(TARGET_ARM64)' for $(TOOLCHAIN)..."; \
+		n=1; while [ $$n -le 3 ]; do \
+			if rustup +$(TOOLCHAIN) target add $(TARGET_ARM64); then \
+				break; \
+			fi; \
+			echo "==> Download failed, retrying ($$n/3)..."; \
+			n=$$((n + 1)); \
+			sleep 2; \
+		done; \
+		[ $$n -le 3 ] || exit 1; \
+	fi
+
+.PHONY: setup-arm64-sysroot
+setup-arm64-sysroot:
+	@if [ ! -f $(ARM64_ROOTFS)/usr/lib/libwayland-client.so ] || [ ! -f $(ARM64_ROOTFS)/usr/lib/libgio-2.0.so ]; then \
+		mkdir -p $(ARM64_ROOTFS) $(TMPROOT)/dl; \
+		if [ ! -f $(TMPROOT)/dl/$(ALPINE_TGZ) ]; then \
+			echo "==> downloading Alpine $(ALPINE_VER) aarch64 minirootfs"; \
+			curl -fL --retry 3 -o $(TMPROOT)/dl/$(ALPINE_TGZ) $(ALPINE_URL); \
+		fi; \
+		echo "$(ALPINE_SHA256)  $(TMPROOT)/dl/$(ALPINE_TGZ)" | sha256sum -c -; \
+		tar -xzf $(TMPROOT)/dl/$(ALPINE_TGZ) -C $(ARM64_ROOTFS); \
+		printf 'https://dl-cdn.alpinelinux.org/alpine/$(ALPINE_SERIES)/main\nhttps://dl-cdn.alpinelinux.org/alpine/$(ALPINE_SERIES)/community\n' > $(ARM64_ROOTFS)/etc/apk/repositories; \
+	fi
+	@if [ ! -f $(ARM64_ROOTFS)/usr/lib/pkgconfig/xkbcommon.pc ]; then \
+		LD_LIBRARY_PATH=$(ARM64_ROOTFS)/lib:$(ARM64_ROOTFS)/usr/lib \
+			qemu-aarch64-static -L $(ARM64_ROOTFS) $(ARM64_ROOTFS)/sbin/apk update; \
+		LD_LIBRARY_PATH=$(ARM64_ROOTFS)/lib:$(ARM64_ROOTFS)/usr/lib \
+			qemu-aarch64-static -L $(ARM64_ROOTFS) $(ARM64_ROOTFS)/sbin/apk add --no-scripts $(ARM64_APK_PKGS); \
+	fi
+	@mkdir -p $(dir $(ARM64_WRAP))
+	@{ echo '#!/bin/sh'; \
+	   echo 'exec clang --target=aarch64-linux-musl --sysroot=$(ARM64_ROOTFS) -fuse-ld=lld -fno-stack-protector "$$@"'; \
+	 } > $(ARM64_WRAP)
+	@chmod +x $(ARM64_WRAP)
+
+check-arm64: setup-arm64-toolchain setup-arm64-sysroot setup-overlays
+	$(ARM64_CROSS_ENV) cargo +$(TOOLCHAIN) check --target $(TARGET_ARM64) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
+
+build-arm64: setup-arm64-toolchain setup-arm64-sysroot setup-overlays
+	$(ARM64_CROSS_ENV) cargo +$(TOOLCHAIN) build --release --target $(TARGET_ARM64) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
+
+# Runs the unit-test binary inside the minimal AArch64 Linux rootfs
+# (bwrap pivot + host binfmt_misc; no root required). `make test-arm64 ARGS=...`
+# passes extra filters/flags to libtest.
+test-arm64: setup-arm64-toolchain setup-arm64-sysroot setup-overlays
+	$(ARM64_CROSS_ENV) cargo +$(TOOLCHAIN) test --no-run --target $(TARGET_ARM64) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
+	@test_bin=$$(find $(CARGO_TARGET_DIR)/$(TARGET_ARM64)/debug -type f -executable -name 'explorer-*' ! -name '*.d' | head -n 1); \
+	[ -n "$$test_bin" ] || { echo "==> ERROR: no explorer test binary found"; exit 1; }; \
+	echo "==> running $$test_bin in $(ARM64_ROOTFS)"; \
+	bwrap --unshare-all --die-with-parent \
+		--ro-bind $(ARM64_ROOTFS) / \
+		--proc /proc --dev /dev --tmpfs /tmp \
+		--ro-bind "$$test_bin" /tmp/explorer-tests \
+		-- /tmp/explorer-tests $(ARGS)
+
+# Smoke-run or launch the GUI from the minimal AArch64 rootfs, e.g.
+#   make run-arm64 ARGS="--help"
+#   make run-arm64 ARGS="--render cpu"   (binds host fonts + Wayland socket)
+run-arm64: build-arm64
+	@# The minimal rootfs has no /etc/fonts/fonts.conf, so fontdb finds 0
+	@# faces. Point FONTCONFIG_FILE at a stub that indexes the host fonts
+	@# bound at /tmp/fonts (read-only).
+	@{ echo '<?xml version="1.0"?>'; \
+	   echo '<fontconfig>'; \
+	   echo '  <dir>/tmp/fonts</dir>'; \
+	   echo '  <dir>/usr/share/fonts</dir>'; \
+	   echo '  <cachedir>/tmp/fontconfig-cache</cachedir>'; \
+	   echo '</fontconfig>'; \
+	 } > $(ARM64_FONTCONF)
+	bwrap --unshare-all --die-with-parent \
+		--ro-bind $(ARM64_ROOTFS) / \
+		--proc /proc --dev /dev --tmpfs /tmp \
+		--ro-bind /usr/share/fonts /tmp/fonts \
+		--ro-bind $(ARM64_FONTCONF) /tmp/fonts.conf \
+		--ro-bind $(ARM64_BIN) /tmp/explorer \
+		$(if $(WAYLAND_DISPLAY),--ro-bind "$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY" /tmp/wayland-sock --setenv WAYLAND_DISPLAY /tmp/wayland-sock,) \
+		--setenv FONTCONFIG_FILE /tmp/fonts.conf \
+		--setenv HOME /tmp \
+		--setenv XDG_RUNTIME_DIR /tmp \
+		-- /tmp/explorer $(ARGS)
+
+# AArch64 sibling of `dist`: stages and optionally strips in tmpfs
+# before writing $(DIST)/arm64/$(BIN) (no upx).
+dist-arm64: build-arm64
+	@mkdir -p $(DIST)/arm64
+	@target="$$(realpath $(DIST)/arm64/$(BIN))"; \
+	for p in /proc/[0-9]*; do \
+		[ "$$(readlink "$$p/exe" 2>/dev/null)" = "$$target (deleted)" ] || \
+		[ "$$(readlink -f "$$p/exe" 2>/dev/null)" = "$$target" ] || continue; \
+		kill "$${p##*/}" 2>/dev/null || true; \
+	done; \
+	sleep 0.3
+	@mkdir -p $(CARGO_TARGET_DIR)/dist-arm64
+	cp $(ARM64_BIN) $(CARGO_TARGET_DIR)/dist-arm64/$(BIN)
+	@if [ "$(COMPRESS)" != "0" ]; then \
+		llvm-strip --strip-all $(CARGO_TARGET_DIR)/dist-arm64/$(BIN) 2>/dev/null || true; \
+	fi
+	cp $(CARGO_TARGET_DIR)/dist-arm64/$(BIN) $(DIST)/arm64/$(BIN)
+	@ls -l $(DIST)/arm64/
+	@file $(DIST)/arm64/$(BIN)
+
 test: setup-env
 	cargo +$(TOOLCHAIN) test --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
 
