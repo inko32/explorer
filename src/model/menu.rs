@@ -187,7 +187,7 @@ impl Explorer {
         } else {
             painted
         };
-        wl.open_popup(painted, system, visual);
+        wl.open_popup(painted, system, crate::popup_wayland::PopupAnchor::Pointer, visual);
         self.menu_popup = true;
     }
 

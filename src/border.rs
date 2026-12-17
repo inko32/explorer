@@ -206,7 +206,6 @@ pub(crate) mod win81 {
                 hover_bg: hex(0x3665b3),
                 hover_pressed,
                 title_size: 14.0,
->>>>>>> f8f142d (ribbon: extract iced-ribbon and unify menus and window chrome)
             }
         }
     }

@@ -22,8 +22,8 @@ mod framework_tests;
 pub use collection::{OnCollectionChanged, UiCollection};
 pub use enums::*;
 pub use framework::{
-    CommandHandler, ContextualUi, RibbonError, RibbonEvent, RibbonFramework, RibbonView,
-    UiApplication,
+    CommandHandler, ContextualUi, NativePopupRequest, RibbonError, RibbonEvent, RibbonFramework,
+    RibbonView, UiApplication,
 };
 pub use image::{IconHandle, UiImage};
 pub use prop::{FontProps, PropertyKey, PropertySet, PropValue, SimplePropertySet};

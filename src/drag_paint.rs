@@ -402,6 +402,180 @@ pub(crate) fn draw_text_weighted(
 }
 
 // ---------------------------------------------------------------------------
+// Ribbon / menu scene painting (off-window popups)
+// ---------------------------------------------------------------------------
+
+/// Paint an `iced-ribbon` scene (menu, collapsed group panel, gallery,
+/// dropdown) into an off-window popup buffer at `scale`.
+pub fn paint_ribbon_scene(
+    scene: &iced_ribbon::widget::scene::Scene,
+    theme: &iced_ribbon::Theme,
+    scale: f32,
+    dark: bool,
+) -> Option<DragVisual> {
+    use iced_ribbon::widget::scene::{Cmd, Fill};
+
+    if scene.size.width <= 0.0 || scene.size.height <= 0.0 {
+        return None;
+    }
+    let skin = if dark {
+        crate::theme::dark()
+    } else {
+        crate::theme::light()
+    };
+    let scale = scale.max(1.0);
+    let w = (scene.size.width * scale).ceil() as u32;
+    let h = (scene.size.height * scale).ceil() as u32;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let mut canvas = Canvas { px: &mut px, w, h };
+
+    for node in &scene.nodes {
+        let rect = node.rect;
+        match &node.cmd {
+            Cmd::Quad { fill, border, .. } => {
+                match fill {
+                    Fill::Color(color) => canvas.fill_rect(
+                        scale, rect.x, rect.y, rect.width, rect.height, *color, 255,
+                    ),
+                    Fill::GradientV(top, bottom) | Fill::Gradient(top, bottom) => {
+                        let steps = ((rect.height * scale).ceil() as i32).max(1);
+                        for row in 0..steps {
+                            let t = row as f32 / steps.max(1) as f32;
+                            let lerp = |a: f32, b: f32| a + (b - a) * t;
+                            let c = iced::Color {
+                                r: lerp(top.r, bottom.r),
+                                g: lerp(top.g, bottom.g),
+                                b: lerp(top.b, bottom.b),
+                                a: lerp(top.a, bottom.a),
+                            };
+                            canvas.fill_rect(
+                                scale,
+                                rect.x,
+                                rect.y + row as f32 / scale,
+                                rect.width,
+                                1.0 / scale,
+                                c,
+                                255,
+                            );
+                        }
+                    }
+                }
+                if let Some((color, _)) = border {
+                    canvas.stroke_rect(
+                        rect.x * scale,
+                        rect.y * scale,
+                        rect.width * scale,
+                        rect.height * scale,
+                        *color,
+                    );
+                }
+            }
+            Cmd::Text {
+                text,
+                size,
+                color,
+                halign,
+                valign,
+                bold,
+            } => {
+                let pixel_size = *size * scale;
+                let (tw, th) = text_size_weighted(text, pixel_size, *bold);
+                let x = match halign {
+                    iced::alignment::Horizontal::Left => rect.x * scale,
+                    iced::alignment::Horizontal::Center => {
+                        (rect.x + (rect.width - tw / scale) / 2.0) * scale
+                    }
+                    iced::alignment::Horizontal::Right => {
+                        (rect.x + rect.width - tw / scale) * scale
+                    }
+                };
+                let y = match valign {
+                    iced::alignment::Vertical::Top => rect.y * scale,
+                    iced::alignment::Vertical::Center => {
+                        (rect.y + (rect.height - th / scale) / 2.0) * scale
+                    }
+                    iced::alignment::Vertical::Bottom => {
+                        (rect.y + rect.height - th / scale) * scale
+                    }
+                };
+                draw_text_weighted(&mut canvas, x, y, pixel_size, text, rgba255(*color), *bold);
+            }
+            Cmd::Svg { image, opacity, .. } => {
+                let target = (rect.width.min(rect.height) * scale).round().max(1.0) as u32;
+                let icon = match image {
+                    iced_ribbon::UiImage::Icon(name) => {
+                        Some(crate::icon::raster(name, target, &skin))
+                    }
+                    iced_ribbon::UiImage::Named(name) => {
+                        Some(crate::icon::raster(name, target, &skin))
+                    }
+                    iced_ribbon::UiImage::Svg(data) => crate::icon::raster_svg(data, target),
+                    iced_ribbon::UiImage::File(path) => {
+                        let is_svg = path
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+                        if is_svg {
+                            std::fs::read_to_string(path)
+                                .ok()
+                                .and_then(|data| crate::icon::raster_svg(&data, target))
+                        } else {
+                            std::fs::read(path)
+                                .ok()
+                                .and_then(|bytes| ::image::load_from_memory(&bytes).ok())
+                                .map(|decoded| {
+                                    let decoded = decoded.into_rgba8();
+                                    let (width, height) = decoded.dimensions();
+                                    crate::icon::IconPix {
+                                        width,
+                                        height,
+                                        pixels: decoded.into_raw(),
+                                    }
+                                })
+                        }
+                    }
+                };
+                if let Some(icon) = icon {
+                    canvas.blend_icon(
+                        scale,
+                        rect.x,
+                        rect.y,
+                        rect.width.min(rect.height),
+                        &icon,
+                        (opacity.clamp(0.0, 1.0) * 255.0) as u16,
+                    );
+                }
+            }
+            Cmd::KeytipBadge { text, anchor } => {
+                let (bx, by) = (anchor.x * scale, anchor.y * scale);
+                let (bw, bh) = (17.0 * scale, 13.0 * scale);
+                canvas.fill_rect(1.0, bx, by, bw, bh, theme.keytip_bg, 255);
+                canvas.stroke_rect(bx, by, bw, bh, iced_ribbon::theme::shade(theme.keytip_bg, 0.7));
+                draw_text_weighted(
+                    &mut canvas,
+                    bx + (bw - text_size_weighted(text, 9.0 * scale, false).0) / 2.0,
+                    by + 2.0 * scale,
+                    9.0 * scale,
+                    text,
+                    rgba255(theme.keytip_text),
+                    false,
+                );
+            }
+            Cmd::Hit => {}
+        }
+    }
+
+    Some(DragVisual {
+        width: w,
+        height: h,
+        pixels: px,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Toplevel-icon painting (GUI thread)
 // ---------------------------------------------------------------------------
 

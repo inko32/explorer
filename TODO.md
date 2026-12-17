@@ -44,7 +44,7 @@ The Wayland `xdg_popup` path now paints the same shared scene instead of maintai
 - [x] Reused the placement helper in ribbon overlays and both Explorer in-window hosts.
 - [x] Preserved the existing Wayland compositor constraint adjustment (`FlipX | FlipY | SlideX | SlideY`).
 - [ ] Manually exercise all four window corners, very small windows, long menus, nested submenus, DPI changes, and fractional scaling.
-- [ ] Optional future work: if ribbon popups must also escape the native window, introduce one popup-host interface with an in-window fallback and adapt the existing Wayland host. This requires native lifecycle, grabs, focus/dismissal, keyboard routing, submenu ownership, scale conversion, and platform fallbacks; do not patch iced merely to bypass clipping.
+- [x] Host ribbon popups off-window on Wayland (collapsed group buttons, overflow, dropdowns, File menu) via `NativePopupRequest` + `PopupSession` in `iced-ribbon`, anchored at the button rect in the existing `xdg_popup` side channel; non-Wayland platforms keep the in-window overlay fallback.
 
 ## 4. Popup crate decision — completed
 

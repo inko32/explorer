@@ -91,6 +91,172 @@ pub fn popup_scene(ctx: &Ctx, popup: &Popup) -> Option<Scene> {
     }
 }
 
+/// Build the scene of a popup together with its parent panel chain
+/// (collapsed group -> dropdown -> submenu), returning the merged scene
+/// and its top-left origin in window coordinates.
+pub fn session_scene(ctx: &Ctx, popup: &Popup) -> Option<(Scene, Point)> {
+    let mut chain = Vec::new();
+    let mut cur = Some(popup);
+    while let Some(p) = cur {
+        chain.push(p);
+        cur = p.parent.as_deref();
+    }
+    let root = chain.pop()?;
+    let mut merged = popup_scene(ctx, root)?;
+    let root_origin = root.origin;
+    for p in chain.into_iter().rev() {
+        let child = popup_scene(ctx, p)?;
+        let dx = p.origin.x - root_origin.x;
+        let dy = p.origin.y - root_origin.y;
+        for mut node in child.nodes {
+            node.rect.x += dx;
+            node.rect.y += dy;
+            merged.push(node);
+        }
+        merged.size.width = merged.size.width.max(dx + child.size.width);
+        merged.size.height = merged.size.height.max(dy + child.size.height);
+    }
+    Some((merged, root_origin))
+}
+
+/// State of an off-window (natively hosted) popup chain. Drives the
+/// same scene builder, hover state, and `activate` logic as the
+/// in-window overlay without needing an iced `Shell`.
+pub struct PopupSession {
+    pub state: State,
+    pub anchor: Rectangle,
+    pub widget_origin: Point,
+    pub theme: Theme,
+    pub fonts: super::FontSizes,
+    pub scene: Scene,
+    pub origin: Point,
+}
+
+impl PopupSession {
+    pub fn new(
+        fw: &RibbonFramework,
+        theme: Theme,
+        fonts: super::FontSizes,
+        req: crate::framework::NativePopupRequest,
+        measure: &dyn Fn(&str, f32) -> f32,
+    ) -> Option<Self> {
+        let state = State {
+            popup: Some(req.popup),
+            ribbon_width: req.ribbon_width,
+            ..State::default()
+        };
+        let mut session = Self {
+            state,
+            anchor: req.anchor,
+            widget_origin: req.widget_origin,
+            theme,
+            fonts,
+            scene: Scene::default(),
+            origin: Point::ORIGIN,
+        };
+        session.rebuild(fw, measure)?;
+        Some(session)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state.popup.is_some()
+    }
+
+    /// Rebuild the merged popup scene; returns whether its placement or
+    /// size changed (requiring the native host surface to be recreated).
+    pub fn rebuild(
+        &mut self,
+        fw: &RibbonFramework,
+        measure: &dyn Fn(&str, f32) -> f32,
+    ) -> Option<bool> {
+        self.state.popup_drawing = true;
+        let pair = {
+            let popup = self.state.popup.as_ref()?;
+            let ctx = Ctx {
+                fw,
+                theme: &self.theme,
+                state: &self.state,
+                fonts: &self.fonts,
+                measure,
+            };
+            session_scene(&ctx, popup)
+        };
+        self.state.popup_drawing = false;
+        let (scene, origin) = pair?;
+        let changed = scene.size != self.scene.size || origin != self.origin;
+        self.scene = scene;
+        self.origin = origin;
+        Some(changed)
+    }
+
+    /// Pointer moved at popup-local `pos`; returns whether the scene
+    /// changed plus any gallery preview events.
+    pub fn motion(
+        &mut self,
+        pos: Point,
+        fw: &RibbonFramework,
+        measure: &dyn Fn(&str, f32) -> f32,
+    ) -> (bool, Vec<RibbonEvent>) {
+        let target = self.scene.hit(pos).and_then(|n| n.target.clone());
+        let mut changed = false;
+        if let Some(p) = self.state.popup.as_mut()
+            && p.hover != target
+        {
+            p.hover = target;
+            changed = true;
+        }
+        let mut events = Vec::new();
+        let _ = super::update_gallery_preview(&mut self.state, &mut events);
+        if changed && self.rebuild(fw, measure).is_none() {
+            changed = false;
+        }
+        (changed, events)
+    }
+
+    /// Press at popup-local `pos`: activates the hit target and updates
+    /// the scene (or closes the session when the action dismissed it).
+    pub fn press(
+        &mut self,
+        pos: Point,
+        fw: &RibbonFramework,
+        measure: &dyn Fn(&str, f32) -> f32,
+    ) -> (bool, Vec<RibbonEvent>) {
+        let Some(node) = self.scene.hit(pos).cloned() else {
+            return (false, Vec::new());
+        };
+        let Some(target) = node.target else {
+            return (false, Vec::new());
+        };
+        let anchor = super::translate_rect(node.rect, self.origin);
+        let mut events = Vec::new();
+        super::activate(
+            fw,
+            &self.theme,
+            &mut self.state,
+            &target,
+            anchor,
+            self.widget_origin,
+            &mut events,
+        );
+        if self.state.popup.is_none() {
+            return (true, events);
+        }
+        let changed = self.rebuild(fw, measure).unwrap_or(true);
+        (changed, events)
+    }
+
+    /// Escape pressed while the native popup holds focus: step back to
+    /// the parent panel, or close the session.
+    pub fn escape(&mut self, fw: &RibbonFramework, measure: &dyn Fn(&str, f32) -> f32) -> bool {
+        close_popup(&mut self.state);
+        if self.state.popup.is_none() {
+            return true;
+        }
+        let _ = self.rebuild(fw, measure);
+        false
+    }
+}
+
 /// Find the menu items of a dropdown / split button command.
 fn find_menu_items(
     spec: &crate::spec::RibbonSpec,
@@ -879,11 +1045,21 @@ fn font_scene(ctx: &Ctx, cmd: u32, scroll: usize) -> Scene {
 // overflow
 
 fn overflow_scene(ctx: &Ctx) -> Scene {
-    let Some(tab) = *ctx.state.overflow_tab.borrow() else {
+    let Some(tab) = ctx
+        .state
+        .overflow_tab
+        .borrow()
+        .or_else(|| Some(super::layout::active_tab(ctx)))
+        .filter(|&t| t < ctx.spec().tabs.len())
+    else {
         return Scene::new(Size::new(120.0, 40.0));
     };
-    let hidden = ctx.state.overflow_hidden.take().unwrap_or_default();
-    ctx.state.overflow_hidden.replace(Some(hidden.clone()));
+    let hidden = ctx
+        .state
+        .overflow_hidden
+        .borrow()
+        .clone()
+        .unwrap_or_else(|| super::layout::plan_groups(ctx, ctx.state.ribbon_width, tab).1);
     let spec = ctx.spec();
     let mut rows: Vec<(String, Option<crate::image::UiImage>, usize)> = Vec::new();
     for gi in &hidden {
@@ -1350,7 +1526,13 @@ where
 impl<'a, Message, Th, Renderer> RibbonOverlay<'a, Message, Th, Renderer> {
     fn handle_preview(&mut self, shell: &mut Shell<'_, Message>) {
         // same dwell/live-switch machine as the in-ribbon strip
-        super::update_gallery_preview(self.state, shell, self.mapper);
+        let mut events = Vec::new();
+        if let Some(at) = super::update_gallery_preview(self.state, &mut events) {
+            shell.request_redraw_at(at);
+        }
+        for ev in events {
+            super::publish(shell, self.mapper, ev);
+        }
     }
 
     /// Press at a position (mouse or first touch finger).
@@ -1411,6 +1593,7 @@ impl<'a, Message, Th, Renderer> RibbonOverlay<'a, Message, Th, Renderer> {
                 Some(n) => super::translate_rect(n.rect, origin),
                 None => bounds,
             };
+            let mut events = Vec::new();
             activate(
                 self.fw,
                 self.theme,
@@ -1418,10 +1601,141 @@ impl<'a, Message, Th, Renderer> RibbonOverlay<'a, Message, Th, Renderer> {
                 &t,
                 anchor,
                 origin,
-                shell,
-                self.mapper,
+                &mut events,
             );
+            for ev in events {
+                super::publish(shell, self.mapper, ev);
+            }
+            shell.invalidate_layout();
+            shell.request_redraw();
         }
         shell.capture_event();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enums::ExecutionVerb;
+    use crate::framework::{CommandHandler, NativePopupRequest, UiApplication};
+    use crate::prop::{PropertyKey, PropertySet, PropValue};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    struct NoopApp;
+    impl UiApplication for NoopApp {
+        fn on_create_ui_command(
+            &mut self,
+            _: u32,
+            _: crate::CommandType,
+        ) -> Rc<std::cell::RefCell<dyn CommandHandler>> {
+            struct NoopHandler;
+            impl CommandHandler for NoopHandler {
+                fn execute(
+                    &mut self,
+                    _: u32,
+                    _: ExecutionVerb,
+                    _: Option<PropertyKey>,
+                    _: Option<PropValue>,
+                    _: Option<Arc<dyn PropertySet + Send>>,
+                ) -> crate::Result<()> {
+                    Ok(())
+                }
+                fn update_property(
+                    &mut self,
+                    _: u32,
+                    _: PropertyKey,
+                    _: Option<PropValue>,
+                ) -> crate::Result<Option<PropValue>> {
+                    Ok(None)
+                }
+            }
+            Rc::new(std::cell::RefCell::new(NoopHandler))
+        }
+    }
+
+    #[test]
+    fn native_popup_session_stacks_dropdowns_and_executes_commands() {
+        let mut fw = RibbonFramework::new();
+        fw.initialize(NoopApp);
+        fw.load_ui(include_str!("../framework_tests.yaml")).unwrap();
+        let spec = fw.spec().unwrap();
+        let group = spec.tabs[0]
+            .groups
+            .iter()
+            .position(|g| g.id == "clipboard")
+            .expect("clipboard group");
+        let anchor = Rectangle::new(Point::new(40.0, 40.0), Size::new(60.0, 80.0));
+        let req = NativePopupRequest {
+            popup: Popup {
+                kind: PopupKind::OverflowGroup { tab: 0, group },
+                origin: Point::new(anchor.x, anchor.y + anchor.height + 1.0),
+                width_hint: 0.0,
+                scroll: 0,
+                hover: None,
+                size: Size::ZERO,
+                parent: None,
+            },
+            anchor,
+            widget_origin: Point::ORIGIN,
+            ribbon_width: 320.0,
+        };
+        let measure = |s: &str, size: f32| s.chars().count() as f32 * size * 0.55;
+        let mut session = PopupSession::new(
+            &fw,
+            Theme::windows8(),
+            super::super::FontSizes::default(),
+            req,
+            &measure,
+        )
+        .expect("group popup scene");
+
+        let group_size = session.scene.size;
+        let (drop_rect, cut_rect) = {
+            let node = |t: &Target| {
+                session.scene.nodes.iter().find(|n| n.target.as_ref() == Some(t)).map(|n| n.rect)
+            };
+            (
+                node(&Target::DropDown(20)).expect("paste dropdown arrow"),
+                node(&Target::Exec(23)).expect("cut button"),
+            )
+        };
+
+        // open the Paste dropdown inside the group popup: the merged
+        // scene grows while keeping the parent panel behind it
+        let center = |r: Rectangle| Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+        let (changed, events) = session.press(center(drop_rect), &fw, &measure);
+        assert!(changed && events.is_empty());
+        assert!(session.is_open());
+        assert!(session.scene.size.width > group_size.width);
+        assert!(session.scene.hit(center(drop_rect)).is_some());
+
+        // Esc steps back to the parent group panel
+        assert!(!session.escape(&fw, &measure));
+        assert_eq!(session.scene.size, group_size);
+
+        // hovering a sub-button inside the off-window popup highlights it
+        let (changed, _) = session.motion(center(cut_rect), &fw, &measure);
+        assert!(changed);
+        let hovered = session.scene.nodes.iter().any(|n| {
+            matches!(
+                n.cmd,
+                Cmd::Quad { fill: Fill::Color(c), .. } if c == session.theme.hover_bg
+            )
+        });
+        assert!(hovered, "sub-button hover must paint the hover fill");
+
+        // clicking Cut executes the command and dismisses the session
+        let (_, events) = session.press(center(cut_rect), &fw, &measure);
+        assert!(!session.is_open());
+        assert!(matches!(
+            events.as_slice(),
+            [RibbonEvent::Execute {
+                command: 23,
+                verb: ExecutionVerb::Execute,
+                key: None,
+                value: None,
+            }]
+        ));
     }
 }

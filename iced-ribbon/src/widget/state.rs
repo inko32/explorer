@@ -147,6 +147,9 @@ pub struct EditState {
 pub struct State {
     /// Last laid-out scene (widget-local coordinates).
     pub scene: Option<crate::widget::scene::Scene>,
+    /// Last laid-out ribbon width (used to derive overflow groups in a
+    /// detached native popup session).
+    pub ribbon_width: f32,
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     /// Set when a press closes a tab's own minimized popup: the
@@ -217,6 +220,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             scene: None,
+            ribbon_width: 800.0,
             hover: None,
             pressed: None,
             hover_since: None,

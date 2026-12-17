@@ -1361,6 +1361,18 @@ fn resolve_image(name: &str, size: u32, dark: bool) -> Option<iced_ribbon::IconH
     })
 }
 
+pub fn font_sizes(state: &Explorer) -> iced_ribbon::FontSizes {
+    iced_ribbon::FontSizes {
+        tab: state.fonts.ribbon.tab,
+        button_large: state.fonts.ribbon.button_large,
+        button_small: state.fonts.ribbon.button_small,
+        group_label: state.fonts.ribbon.group_label,
+        keytip: state.fonts.ribbon.keytip,
+        menu: state.fonts.ribbon.menu,
+        glyph: state.fonts.ribbon.glyph,
+    }
+}
+
 /// The ribbon element (iced widget bound to our framework).
 pub fn view(state: &Explorer) -> Element<'_, Message> {
     crate::ribbon::image::set_resolver(resolve_image);
@@ -1378,15 +1390,8 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
             state.scale_dpi(),
             state.focused,
         ))
-        .fonts(iced_ribbon::FontSizes {
-            tab: state.fonts.ribbon.tab,
-            button_large: state.fonts.ribbon.button_large,
-            button_small: state.fonts.ribbon.button_small,
-            group_label: state.fonts.ribbon.group_label,
-            keytip: state.fonts.ribbon.keytip,
-            menu: state.fonts.ribbon.menu,
-            glyph: state.fonts.ribbon.glyph,
-        })
+        .fonts(font_sizes(state))
+        .native_popups(state.dnd_wl.is_some())
         .font(crate::fonts::primary())
         .timings(
             u64::from(crate::theme::fade_ms()),

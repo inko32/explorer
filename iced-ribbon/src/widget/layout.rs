@@ -185,6 +185,19 @@ impl<'a> Ctx<'a> {
     /// Is a dropdown popup currently open for `cmd`? A button whose
     /// menu is showing stays in the pressed color until it closes.
     pub fn popup_open_for(&self, cmd: u32) -> bool {
+        if matches!(
+            self.view().native_popup(),
+            Some(
+                PopupKind::Menu { cmd: c, .. }
+                | PopupKind::Combo { cmd: c }
+                | PopupKind::Gallery { cmd: c }
+                | PopupKind::Color { cmd: c }
+                | PopupKind::Font { cmd: c }
+                | PopupKind::ContextMenu { cmd: c, .. }
+            ) if c == cmd
+        ) {
+            return true;
+        }
         match self.state.popup.as_ref().map(|p| &p.kind) {
             Some(
                 PopupKind::Menu { cmd: c, .. }
@@ -1927,16 +1940,31 @@ fn build_group(
         // pane — there is no separate group caption under it.
         let rect = Rectangle::new(Point::new(x, y), Size::new(width, body_h(ctx) - 10.0));
         let target = Target::OverflowGroup(tab_idx, group_idx);
+        let open = matches!(
+            ctx.view().native_popup(),
+            Some(PopupKind::OverflowGroup { tab: t, group: g }) if t == tab_idx && g == group_idx
+        ) || matches!(
+            &ctx.state.popup,
+            Some(Popup { kind: PopupKind::OverflowGroup { tab: t, group: g }, .. })
+                if *t == tab_idx && *g == group_idx
+        );
+        let pressed = ctx.pressed(&target) || open;
         let hover = ctx.hovered(&target);
         quad(
             scene,
             rect,
-            if hover {
+            if pressed {
+                Fill::Color(ctx.theme.pressed_bg)
+            } else if hover {
                 Fill::Color(ctx.theme.hover_bg)
             } else {
                 Fill::Color(Color::TRANSPARENT)
             },
-            ctx.theme.hover_border.filter(|_| hover).map(|c| (c, lw(ctx, 1.0))),
+            if pressed {
+                ctx.theme.pressed_border.or(ctx.theme.hover_border).map(|c| (c, lw(ctx, 1.0)))
+            } else {
+                ctx.theme.hover_border.filter(|_| hover).map(|c| (c, lw(ctx, 1.0)))
+            },
             ctx.theme.button_radius,
         );
         scene.push(Node::new(rect, Cmd::Hit).target(target));
@@ -2451,8 +2479,9 @@ fn build_split_large(
     // fills per part
     quad(scene, main_rect, part_fill(main_hover, main_pressed), None, 0.0);
     quad(scene, drop_rect, part_fill(drop_hover, drop_pressed), None, 0.0);
-    // bound chrome: shared border + divider whenever either part is active
-    if main_hover || drop_hover {
+    // bound chrome: shared border + divider whenever either part is
+    // hovered or the dropdown stays open (even with the mouse away)
+    if main_hover || drop_hover || main_pressed || drop_pressed {
         let border_c = theme
             .pressed_border
             .filter(|_| main_pressed || drop_pressed)
@@ -2582,7 +2611,7 @@ fn build_split(
     };
     quad(scene, main_rect, part_fill(main_hover, main_pressed), None, 0.0);
     quad(scene, drop_rect, part_fill(drop_hover, drop_pressed), None, 0.0);
-    if main_hover || drop_hover {
+    if main_hover || drop_hover || main_pressed || drop_pressed {
         let border_c = theme
             .pressed_border
             .filter(|_| main_pressed || drop_pressed)

@@ -13,6 +13,7 @@ use crate::enums::{
 };
 use crate::prop::{PropertyKey, PropertySet, PropValue};
 use crate::spec::{self, RibbonSpec};
+use crate::widget::state::{Popup, PopupKind};
 use crate::Result;
 
 /// `IUIEventingManager` logger callback.
@@ -160,6 +161,17 @@ impl ContextualUi {
     }
 }
 
+/// A popup the ribbon widget asks the application to host off-window
+/// (e.g. in a native Wayland `xdg_popup`) instead of an in-window overlay.
+#[derive(Clone, Debug)]
+pub struct NativePopupRequest {
+    pub popup: Popup,
+    /// Window-logical rectangle of the anchor that opened the popup.
+    pub anchor: iced::Rectangle,
+    pub widget_origin: iced::Point,
+    pub ribbon_width: f32,
+}
+
 /// Runtime view state, shared between the framework, the widget and the
 /// application (the `IUIRibbon` object lives in all three places).
 pub struct ViewState {
@@ -173,6 +185,9 @@ pub struct ViewState {
     /// A ribbon popup is currently open, published by the widget (read
     /// by app views: open popups gray the folder/nav panes
     pub(crate) popup_open: bool,
+    /// Off-window popup currently hosted by the application.
+    pub(crate) native_popup: Option<PopupKind>,
+    pub(crate) pending_native_popup: Option<NativePopupRequest>,
     /// Last laid-out tab rectangles (spec tab index, x, width), written
     /// by the widget on every layout — the window chrome (title bar)
     /// aligns its contextual blocks with these.
@@ -193,6 +208,8 @@ impl Default for ViewState {
             modes: 1,
             pending_popup: None,
             popup_open: false,
+            native_popup: None,
+            pending_native_popup: None,
             tab_rects: Vec::new(),
             footer_shift: 0.0,
             event_logger: None,
@@ -246,6 +263,37 @@ impl RibbonView {
 
     pub(crate) fn set_popup_open(&self, open: bool) {
         self.inner.borrow_mut().popup_open = open;
+    }
+
+    /// Kind of the popup currently hosted off-window (if any).
+    pub fn native_popup(&self) -> Option<PopupKind> {
+        self.inner.borrow().native_popup.clone()
+    }
+
+    /// Hand a popup to the application's off-window host.
+    pub(crate) fn open_native_popup(&self, req: NativePopupRequest) {
+        let mut s = self.inner.borrow_mut();
+        s.native_popup = Some(req.popup.kind.clone());
+        s.pending_native_popup = Some(req);
+        // `popup_open` is flipped by the widget's visibility sync so
+        // it still observes the false -> true transition and notifies
+        // the application to actually open the native surface.
+    }
+
+    /// Consume the pending off-window popup request (called by the app
+    /// after the widget publishes the popup-visibility change).
+    pub fn take_pending_native_popup(&self) -> Option<NativePopupRequest> {
+        self.inner.borrow_mut().pending_native_popup.take()
+    }
+
+    /// Clear the off-window popup state (on dismissal or command).
+    pub fn close_native_popup(&self) {
+        let mut s = self.inner.borrow_mut();
+        s.native_popup = None;
+        s.pending_native_popup = None;
+        if s.popup_open {
+            s.popup_open = false;
+        }
     }
 
     pub fn minimized(&self) -> bool {

@@ -944,132 +944,15 @@ pub fn paint_popup(
     state: &Explorer,
     scale: f32,
 ) -> Option<crate::drag_paint::DragVisual> {
-    use crate::drag_paint::{Canvas, draw_text_weighted, rgba255, text_size_weighted};
-    use iced_ribbon::widget::scene::{Cmd, Fill};
+    use crate::drag_paint::text_size_weighted;
 
     if open.entries.is_empty() {
         return None;
     }
-    let skin = if state.dark {
-        crate::theme::dark()
-    } else {
-        crate::theme::light()
-    };
-    let scale = scale.max(1.0);
     let scene = menu_scene(open, state, &|text, size, bold| {
         text_size_weighted(text, size, bold).0
     });
-    if scene.size.width <= 0.0 || scene.size.height <= 0.0 {
-        return None;
-    }
-    let w = (scene.size.width * scale).ceil() as u32;
-    let h = (scene.size.height * scale).ceil() as u32;
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let mut canvas = Canvas { px: &mut px, w, h };
-
-    for node in &scene.nodes {
-        let rect = node.rect;
-        match &node.cmd {
-            Cmd::Quad { fill, border, .. } => {
-                let Fill::Color(color) = fill else {
-                    continue;
-                };
-                canvas.fill_rect(scale, rect.x, rect.y, rect.width, rect.height, *color, 255);
-                if let Some((color, _)) = border {
-                    canvas.stroke_rect(
-                        rect.x * scale,
-                        rect.y * scale,
-                        rect.width * scale,
-                        rect.height * scale,
-                        *color,
-                    );
-                }
-            }
-            Cmd::Text {
-                text,
-                size,
-                color,
-                halign,
-                valign,
-                bold,
-            } => {
-                let pixel_size = *size * scale;
-                let (tw, th) = text_size_weighted(text, pixel_size, *bold);
-                let x = match halign {
-                    iced::alignment::Horizontal::Left => rect.x * scale,
-                    iced::alignment::Horizontal::Center => {
-                        (rect.x + (rect.width - tw / scale) / 2.0) * scale
-                    }
-                    iced::alignment::Horizontal::Right => {
-                        (rect.x + rect.width - tw / scale) * scale
-                    }
-                };
-                let y = match valign {
-                    iced::alignment::Vertical::Top => rect.y * scale,
-                    iced::alignment::Vertical::Center => {
-                        (rect.y + (rect.height - th / scale) / 2.0) * scale
-                    }
-                    iced::alignment::Vertical::Bottom => {
-                        (rect.y + rect.height - th / scale) * scale
-                    }
-                };
-                draw_text_weighted(&mut canvas, x, y, pixel_size, text, rgba255(*color), *bold);
-            }
-            Cmd::Svg { image, opacity, .. } => {
-                let target = (rect.width.min(rect.height) * scale).round().max(1.0) as u32;
-                let icon = match image {
-                    iced_ribbon::UiImage::Icon(name) => {
-                        Some(crate::icon::raster(name, target, &skin))
-                    }
-                    iced_ribbon::UiImage::Named(name) => {
-                        Some(crate::icon::raster(name, target, &skin))
-                    }
-                    iced_ribbon::UiImage::Svg(data) => crate::icon::raster_svg(data, target),
-                    iced_ribbon::UiImage::File(path) => {
-                        let is_svg = path
-                            .extension()
-                            .and_then(|extension| extension.to_str())
-                            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
-                        if is_svg {
-                            std::fs::read_to_string(path)
-                                .ok()
-                                .and_then(|data| crate::icon::raster_svg(&data, target))
-                        } else {
-                            std::fs::read(path)
-                                .ok()
-                                .and_then(|bytes| ::image::load_from_memory(&bytes).ok())
-                                .map(|decoded| {
-                                    let decoded = decoded.into_rgba8();
-                                    let (width, height) = decoded.dimensions();
-                                    crate::icon::IconPix {
-                                        width,
-                                        height,
-                                        pixels: decoded.into_raw(),
-                                    }
-                                })
-                        }
-                    }
-                };
-                if let Some(icon) = icon {
-                    canvas.blend_icon(
-                        scale,
-                        rect.x,
-                        rect.y,
-                        rect.width.min(rect.height),
-                        &icon,
-                        (opacity.clamp(0.0, 1.0) * 255.0) as u16,
-                    );
-                }
-            }
-            Cmd::Hit | Cmd::KeytipBadge { .. } => {}
-        }
-    }
-
-    Some(crate::drag_paint::DragVisual {
-        width: w,
-        height: h,
-        pixels: px,
-    })
+    crate::drag_paint::paint_ribbon_scene(&scene, &ribbon_theme(state), scale, state.dark)
 }
 
 /// Menu layer for ui.rs (default in-window rendering).
