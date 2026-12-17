@@ -1750,7 +1750,7 @@ impl Explorer {
             }
             Message::StartResize(dir) => {
                 if let Some(id) = self.window {
-                    return dir.task(id);
+                    return iced::window::drag_resize(id, dir.direction());
                 }
                 iced::Task::none()
             }

@@ -313,7 +313,7 @@ build: setup-env
 	cargo +$(TOOLCHAIN) build --release --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
 
 check: setup-env
-	cargo +$(TOOLCHAIN) check --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
+	cargo +$(TOOLCHAIN) check --workspace --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
 
 run: build
 	$(CARGO_TARGET_DIR)/$(TARGET)/release/$(BIN) $(ARGS)
@@ -609,18 +609,18 @@ dist-arm64: build-arm64
 	@file $(DIST)/arm64/$(BIN)
 
 test: setup-env
-	cargo +$(TOOLCHAIN) test --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
+	cargo +$(TOOLCHAIN) test --workspace --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
 
 clippy: setup-env
 	$(CLIPPY_ENSURE)
-	cargo +$(TOOLCHAIN) clippy --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
+	cargo +$(TOOLCHAIN) clippy --workspace --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
 
 # machine-readable clippy (one JSON diagnostic per line) — for tooling
 # that sorts/filters the warning list.
 clippy-json: setup-env
 	$(CLIPPY_ENSURE)
 	@# grep exits 1 on zero matches (clean run) — not an error here
-	-cargo +$(TOOLCHAIN) clippy --target $(TARGET) --message-format=json $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),) 2>/dev/null | grep '"reason":"compiler-message"' > /tmp/clippy.jsonl || true
+	-cargo +$(TOOLCHAIN) clippy --workspace --target $(TARGET) --message-format=json $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),) 2>/dev/null | grep '"reason":"compiler-message"' > /tmp/clippy.jsonl || true
 	@echo "wrote /tmp/clippy.jsonl"
 
 dist: build setup-upx

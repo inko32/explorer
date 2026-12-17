@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::ribbon::enums::CollectionChange;
-use crate::ribbon::image::UiImage;
-use crate::ribbon::prop::{PropertyKey, PropertySet, PropValue, SimplePropertySet};
+use crate::enums::CollectionChange;
+use crate::image::UiImage;
+use crate::prop::{PropertyKey, PropertySet, PropValue, SimplePropertySet};
 
 /// `IUICollectionChangedEvent::OnChanged`.
 pub trait OnCollectionChanged {

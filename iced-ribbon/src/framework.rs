@@ -7,13 +7,13 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ribbon::enums::{
+use crate::enums::{
     CommandType, ContextAvailability, ControlDock, EventLocation, EventType,
     ExecutionVerb, Invalidations, ViewType, ViewVerb, UI_ALL_COMMANDS,
 };
-use crate::ribbon::prop::{PropertyKey, PropertySet, PropValue};
-use crate::ribbon::spec::{self, RibbonSpec};
-use crate::ribbon::Result;
+use crate::prop::{PropertyKey, PropertySet, PropValue};
+use crate::spec::{self, RibbonSpec};
+use crate::Result;
 
 /// `IUIEventingManager` logger callback.
 pub(crate) type EventLogger = Rc<RefCell<dyn FnMut(EventType, EventLocation, u32)>>;

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use crate::fs::FsEvent;
 
+pub use iced_ribbon::window::FrameStyle;
+
 /// Click-focus between the two selection panes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -407,17 +409,6 @@ pub enum SortBy {
     Size,
     Type,
     Modified,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FrameStyle {
-    /// Win8: 3px accent outer border + 1px darker inner border
-    Win8,
-    /// Win10: single 1px border
-    Win10,
-    /// Win8.1: 1px outer outline + 6px border + 1px inner outline
-    /// (the 1px outlines are never DPI-scaled)
-    Win81,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

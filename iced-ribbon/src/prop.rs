@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::ribbon::collection::{SharedPropertySet, UiCollection};
-use crate::ribbon::enums::{FontPropsState, FontVerticalPosition, SwatchColorMode};
-use crate::ribbon::image::UiImage;
+use crate::collection::{SharedPropertySet, UiCollection};
+use crate::enums::{FontPropsState, FontVerticalPosition, SwatchColorMode};
+use crate::image::UiImage;
 
 /// Mirrors the `UI_PKEY_*` property keys declared in `UIRibbon.h`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

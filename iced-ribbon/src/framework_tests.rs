@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ribbon::{
+use crate::{
     CommandHandler, ContextAvailability, ExecutionVerb, Invalidations,
     PropertyKey, PropertySet, PropValue, RibbonEvent, RibbonFramework,
     SimplePropertySet, UiApplication,
@@ -31,8 +31,8 @@ impl CommandHandler for TestHandler {
         _verb: ExecutionVerb,
         key: Option<PropertyKey>,
         value: Option<PropValue>,
-        _props: Option<Arc<dyn crate::ribbon::PropertySet + Send>>,
-    ) -> Result<(), crate::ribbon::RibbonError> {
+        _props: Option<Arc<dyn crate::PropertySet + Send>>,
+    ) -> Result<(), crate::RibbonError> {
         self.executed.push((command, key));
         if key == Some(PropertyKey::BooleanValue) {
             if let Some(PropValue::Bool(b)) = value {
@@ -47,7 +47,7 @@ impl CommandHandler for TestHandler {
         command: u32,
         key: PropertyKey,
         _current: Option<PropValue>,
-    ) -> Result<Option<PropValue>, crate::ribbon::RibbonError> {
+    ) -> Result<Option<PropValue>, crate::RibbonError> {
         Ok(match key {
             PropertyKey::BooleanValue => {
                 Some(PropValue::Bool(self.toggles.get(&command).copied().unwrap_or(false)))
@@ -69,7 +69,7 @@ impl UiApplication for TestApp {
     fn on_create_ui_command(
         &mut self,
         _command: u32,
-        _type_id: crate::ribbon::CommandType,
+        _type_id: crate::CommandType,
     ) -> Rc<RefCell<dyn CommandHandler>> {
         self.handler.clone()
     }
@@ -189,7 +189,7 @@ fn property_set_and_collection() {
         PropValue::Str("Hello".into())
     );
 
-    let col = crate::ribbon::collection::collection_from_labels(&[("A", None), ("B", None)]);
+    let col = crate::collection::collection_from_labels(&[("A", None), ("B", None)]);
     assert_eq!(col.lock().unwrap().get_count(), 2);
     assert_eq!(col.lock().unwrap().label_of(1), Some("B".into()));
 }
@@ -217,10 +217,10 @@ fn spec_commands_are_resolved_in_place() {
     // control command resolved to a numeric id
     let home = spec.tabs.iter().find(|t| t.id == "home").unwrap();
     match &home.groups[0].controls[0] {
-        crate::ribbon::ControlSpec::SplitButton(sp) => {
+        crate::ControlSpec::SplitButton(sp) => {
             assert_eq!(
                 sp.command,
-                Some(crate::ribbon::spec::CommandRef::Id(20))
+                Some(crate::spec::CommandRef::Id(20))
             );
         }
         other => panic!("expected split button, got {other:?}"),
@@ -229,7 +229,7 @@ fn spec_commands_are_resolved_in_place() {
     let design = spec.tabs.iter().find(|t| t.id == "tableDesign").unwrap();
     assert_eq!(
         design.context_command,
-        Some(crate::ribbon::spec::CommandRef::Id(100))
+        Some(crate::spec::CommandRef::Id(100))
     );
     // and the availability defaults to hidden
     assert_eq!(

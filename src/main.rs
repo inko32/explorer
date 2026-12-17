@@ -44,9 +44,9 @@ mod props_window;
 mod popup_wayland;
 #[cfg(unix)]
 mod raw_handle_wayland;
-// Ribbon: the vendored rs-ribbon framework (Windows Ribbon Framework
-// re-implementation, vendor/rs-ribbon) + the explorer commanding layer
-// in ribbon.rs. The ribbon markup is assets/ribbon.yaml.
+// Ribbon and self-drawn window chrome live in the local iced-ribbon crate.
+// src/ribbon/mod.rs keeps Explorer's commanding adapter; assets/ribbon.yaml is
+// the application markup.
 mod ribbon;
 mod scrollbar;
 mod status;

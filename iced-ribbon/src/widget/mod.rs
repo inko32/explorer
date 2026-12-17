@@ -22,16 +22,16 @@ use iced::keyboard;
 use iced::mouse;
 use iced::overlay;
 use iced::{
-    Background, Color, Length, Point, Rectangle, Size,
+    Background, Color, Font, Length, Point, Rectangle, Size,
     Theme as IcedTheme, Vector,
 };
 
-use crate::ribbon::enums::{EventLocation, EventType, ExecutionVerb};
-use crate::ribbon::framework::RibbonFramework;
-use crate::ribbon::prop::{PropertyKey, PropValue};
-use crate::ribbon::spec::ControlSpec;
-use crate::ribbon::theme::Theme;
-use crate::ribbon::RibbonEvent;
+use crate::enums::{EventLocation, EventType, ExecutionVerb};
+use crate::framework::RibbonFramework;
+use crate::prop::{PropertyKey, PropValue};
+use crate::spec::ControlSpec;
+use crate::theme::Theme;
+use crate::RibbonEvent;
 
 pub use state::{close_all_popups, EditState, Popup, PopupKind, State, SwatchSel, Target};
 
@@ -39,6 +39,33 @@ use layout::Ctx;
 use scene::{Cmd, Fill, Scene};
 use state::Target::*;
 
+
+/// Font sizes in px at 100% scaling. Applications can construct these from
+/// their own configuration without making the ribbon crate load global files.
+#[derive(Clone, Copy, Debug)]
+pub struct FontSizes {
+    pub tab: f32,
+    pub button_large: f32,
+    pub button_small: f32,
+    pub group_label: f32,
+    pub keytip: f32,
+    pub menu: f32,
+    pub glyph: f32,
+}
+
+impl Default for FontSizes {
+    fn default() -> Self {
+        Self {
+            tab: 12.0,
+            button_large: 12.0,
+            button_small: 12.0,
+            group_label: 12.0,
+            keytip: 12.0,
+            menu: 12.0,
+            glyph: 12.0,
+        }
+    }
+}
 
 /// Hover dwell time before a tooltip appears.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
@@ -49,7 +76,10 @@ pub struct Ribbon<'a, Message, Th = IcedTheme, Renderer = iced::Renderer> {
     fw: &'a RibbonFramework,
     theme: Theme,
     /// Font sizes (assets/fonts.yaml); defaults are all 12px.
-    fonts: crate::fonts::FontSizes,
+    fonts: FontSizes,
+    font: Font,
+    fade_ms: u64,
+    double_click_ms: u64,
     on_event: Option<Box<dyn Fn(RibbonEvent) -> Message + 'a>>,
     /// When false the ribbon is inert: no input, no hover feedback, no
     /// overlays (unfocused window).
@@ -63,7 +93,10 @@ impl<'a, Message, Th, Renderer> Ribbon<'a, Message, Th, Renderer> {
         Self {
             fw,
             theme: Theme::windows10(),
-            fonts: crate::fonts::FontSizes::load(),
+            fonts: FontSizes::default(),
+            font: Font::DEFAULT,
+            fade_ms: 300,
+            double_click_ms: 400,
             on_event: None,
             responsive: true,
             _phantom: std::marker::PhantomData,
@@ -83,9 +116,22 @@ impl<'a, Message, Th, Renderer> Ribbon<'a, Message, Th, Renderer> {
         self
     }
 
-    /// Font sizes for every ribbon text run (assets/fonts.yaml).
-    pub fn fonts(mut self, fonts: crate::fonts::FontSizes) -> Self {
+    /// Font sizes for every ribbon text run.
+    pub fn fonts(mut self, fonts: FontSizes) -> Self {
         self.fonts = fonts;
+        self
+    }
+
+    /// Font family used for text and measurement.
+    pub fn font(mut self, font: Font) -> Self {
+        self.font = font;
+        self
+    }
+
+    /// Focus-loss popup fade and double-click/preview timing.
+    pub fn timings(mut self, fade_ms: u64, double_click_ms: u64) -> Self {
+        self.fade_ms = fade_ms;
+        self.double_click_ms = double_click_ms;
         self
     }
 
@@ -134,7 +180,7 @@ where
                 if let Some(w) = cache.borrow().get(&key) {
                     return *w;
                 }
-                let w = text_measure(*renderer_ref, s, size);
+                let w = text_measure(*renderer_ref, s, size, self.font);
                 cache.borrow_mut().insert(key, w);
                 w
             };
@@ -176,6 +222,7 @@ where
                 layout.position(),
                 viewport,
                 &self.theme,
+                self.font,
                 1.0,
             );
         }
@@ -201,6 +248,7 @@ where
     ) {
         let event = event.clone();
         let state = tree.state.downcast_mut::<State>();
+        state.double_click_ms = self.double_click_ms;
         let origin = layout.position();
         let bounds = layout.bounds();
 
@@ -235,7 +283,7 @@ where
             // an open popup fades out (theme.yaml `fade_ms`, 0 =
             // instant), then closes; overlay() renders the fade
             if state.popup.is_some() {
-                let fade = Duration::from_millis(u64::from(crate::theme::fade_ms()));
+                let fade = Duration::from_millis(self.fade_ms);
                 let start = state.popup_fade_start.get_or_insert_with(Instant::now);
                 if start.elapsed() >= fade {
                     close_all_popups(state);
@@ -382,7 +430,7 @@ where
                         if let Some(arm) = state.last_tab_click.take()
                             && arm.tab == *i
                             && arm.at.elapsed()
-                                <= Duration::from_millis(crate::theme::double_click_ms())
+                                <= Duration::from_millis(self.double_click_ms)
                         {
                             let view = fw.view();
                             if view.minimized() {
@@ -668,7 +716,7 @@ where
         // (theme.yaml `fade_ms`), update() closes it at the end.
         let mut alpha = 1.0_f32;
         if !self.responsive {
-            let fade = Duration::from_millis(u64::from(crate::theme::fade_ms()));
+            let fade = Duration::from_millis(self.fade_ms);
             alpha = match (state.popup_fade_start, state.popup.is_some()) {
                 (Some(start), true) if fade.as_millis() > 0 => {
                     1.0 - (start.elapsed().as_secs_f32() / fade.as_secs_f32()).min(1.0)
@@ -702,7 +750,7 @@ where
                 if let Some(w) = cache.borrow().get(&key) {
                     return *w;
                 }
-                let w = text_measure(*renderer_ref, s, size);
+                let w = text_measure(*renderer_ref, s, size, self.font);
                 cache.borrow_mut().insert(key, w);
                 w
             };
@@ -764,6 +812,7 @@ where
                 popup::RibbonOverlay::<Message, Th, Renderer> {
                     fw: self.fw,
                     theme: &self.theme,
+                    font: self.font,
                     state,
                     scene,
                     tooltip: false,
@@ -790,7 +839,7 @@ where
                 if let Some(w) = cache.borrow().get(&key) {
                     return *w;
                 }
-                let w = text_measure(*renderer_ref, s, size);
+                let w = text_measure(*renderer_ref, s, size, self.font);
                 cache.borrow_mut().insert(key, w);
                 w
             };
@@ -807,7 +856,7 @@ where
             // top = bottom of the command pane, left = the related
             // button's left side
             let ribbon_bottom =
-                layout.position().y + crate::ribbon::widget::layout::ribbon_height(&self.fw.view());
+                layout.position().y + crate::widget::layout::ribbon_height(&self.fw.view());
             let tooltip_origin = Point::new(
                 state
                     .tooltip_anchor
@@ -819,6 +868,7 @@ where
                 popup::RibbonOverlay::<Message, Th, Renderer> {
                     fw: self.fw,
                     theme: &self.theme,
+                    font: self.font,
                     state,
                     scene,
                     tooltip: true,
@@ -845,6 +895,7 @@ pub(crate) fn text_measure<Renderer>(
     _renderer: &Renderer,
     content: &str,
     size: f32,
+    font: Font,
 ) -> f32
 where
     Renderer: text::Renderer,
@@ -855,7 +906,7 @@ where
         bounds: Size::new(f32::INFINITY, f32::INFINITY),
         size: size.into(),
         line_height: text::LineHeight::Absolute((size * 1.2).into()),
-        font: crate::fonts::primary(),
+        font,
         align_x: iced::alignment::Horizontal::Left.into(),
         align_y: iced::alignment::Vertical::Top,
         shaping: text::Shaping::Basic,
@@ -921,15 +972,15 @@ fn gallery_hover(state: &State) -> Option<(u32, usize)> {
 
 /// Hover dwell before a preview starts: the double-click window
 /// (clicking through the gallery must not flash previews).
-fn preview_dwell() -> std::time::Duration {
-    std::time::Duration::from_millis(crate::theme::double_click_ms())
+fn preview_dwell(state: &State) -> std::time::Duration {
+    std::time::Duration::from_millis(state.double_click_ms)
 }
 
 /// A committed gallery click suppresses previewing for the
 /// double-click window; returns whether that window is still running.
 fn preview_cooldown_active(state: &mut State) -> bool {
     let Some(at) = state.preview_cooldown else { return false };
-    if at.elapsed() < preview_dwell() {
+    if at.elapsed() < preview_dwell(state) {
         true
     } else {
         state.preview_cooldown = None;
@@ -976,7 +1027,7 @@ pub(crate) fn update_gallery_preview<Message>(
     match hit {
         Some(_) => {
             let since = state.gallery_dwell_since.get_or_insert_with(Instant::now);
-            shell.request_redraw_at(*since + preview_dwell());
+            shell.request_redraw_at(*since + preview_dwell(state));
         }
         None => state.gallery_dwell_since = None,
     }
@@ -989,8 +1040,8 @@ fn fire_gallery_preview<Message>(
     mapper: Option<&dyn Fn(RibbonEvent) -> Message>,
 ) {
     let Some(since) = state.gallery_dwell_since else { return };
-    if since.elapsed() < preview_dwell() {
-        shell.request_redraw_at(since + preview_dwell());
+    if since.elapsed() < preview_dwell(state) {
+        shell.request_redraw_at(since + preview_dwell(state));
         return;
     }
     state.gallery_dwell_since = None;
@@ -1231,18 +1282,18 @@ fn drop_kind(fw: &RibbonFramework, cmd: u32) -> DropKind {
         for c in controls {
             match c {
                 ControlSpec::FontControl(b)
-                    if matches!(&b.command, Some(crate::ribbon::spec::CommandRef::Id(id)) if *id == cmd) =>
+                    if matches!(&b.command, Some(crate::spec::CommandRef::Id(id)) if *id == cmd) =>
                 {
                     return Some(DropKind::Font)
                 }
                 ControlSpec::InRibbonGallery(g)
                     if g.popup
-                        && matches!(&g.command, Some(crate::ribbon::spec::CommandRef::Id(id)) if *id == cmd) =>
+                        && matches!(&g.command, Some(crate::spec::CommandRef::Id(id)) if *id == cmd) =>
                 {
                     return Some(DropKind::Gallery)
                 }
                 ControlSpec::ColorPicker(c)
-                    if matches!(&c.command, Some(crate::ribbon::spec::CommandRef::Id(id)) if *id == cmd) =>
+                    if matches!(&c.command, Some(crate::spec::CommandRef::Id(id)) if *id == cmd) =>
                 {
                     return Some(DropKind::Color)
                 }
@@ -1598,9 +1649,9 @@ pub(crate) fn activate<Message>(
                     key: Some(PropertyKey::FontPropertiesDeltaSize),
                     value: Some(PropValue::UInt(
                         if grow {
-                            crate::ribbon::enums::FontDeltaSize::Grow as u32
+                            crate::enums::FontDeltaSize::Grow as u32
                         } else {
-                            crate::ribbon::enums::FontDeltaSize::Shrink as u32
+                            crate::enums::FontDeltaSize::Shrink as u32
                         },
                     )),
                 },
@@ -1637,7 +1688,7 @@ pub(crate) fn activate<Message>(
                             verb: ExecutionVerb::Execute,
                             key: Some(PropertyKey::ColorType),
                             value: Some(PropValue::UInt(
-                                crate::ribbon::enums::SwatchColorType::Automatic as u32,
+                                crate::enums::SwatchColorType::Automatic as u32,
                             )),
                         },
                     );
@@ -1651,7 +1702,7 @@ pub(crate) fn activate<Message>(
                             verb: ExecutionVerb::Execute,
                             key: Some(PropertyKey::ColorType),
                             value: Some(PropValue::UInt(
-                                crate::ribbon::enums::SwatchColorType::NoColor as u32,
+                                crate::enums::SwatchColorType::NoColor as u32,
                             )),
                         },
                     );
@@ -1734,10 +1785,10 @@ pub(crate) fn activate<Message>(
             publish(shell, mapper, RibbonEvent::QatChanged { commands: qat });
         }
         QatDockToggle => {
-            let dock = if view.qat_dock() == crate::ribbon::enums::ControlDock::Top {
-                crate::ribbon::enums::ControlDock::Bottom
+            let dock = if view.qat_dock() == crate::enums::ControlDock::Top {
+                crate::enums::ControlDock::Bottom
             } else {
-                crate::ribbon::enums::ControlDock::Top
+                crate::enums::ControlDock::Top
             };
             view.set_qat_dock(dock);
             close_all_popups(state);
@@ -1779,14 +1830,14 @@ fn resolve_swatch(
             PropValue::ColorList(c) => Some(c),
             _ => None,
         })
-        .unwrap_or_else(|| crate::ribbon::theme::THEME_COLORS.to_vec());
+        .unwrap_or_else(|| crate::theme::THEME_COLORS.to_vec());
     let standard_colors = fw
         .cached(cmd, PropertyKey::StandardColors)
         .and_then(|v| match v {
             PropValue::ColorList(c) => Some(c),
             _ => None,
         })
-        .unwrap_or_else(|| crate::ribbon::theme::STANDARD_COLORS.to_vec());
+        .unwrap_or_else(|| crate::theme::STANDARD_COLORS.to_vec());
     match sel {
         SwatchSel::Theme(i) => theme_colors.get(*i).copied(),
         SwatchSel::Standard(i) => standard_colors.get(*i).copied(),
@@ -1808,6 +1859,7 @@ pub fn draw_scene<Renderer>(
     origin: Point,
     viewport: &Rectangle,
     theme: &Theme,
+    font: Font,
     alpha: f32,
 ) where
     Renderer: iced::advanced::Renderer
@@ -1874,7 +1926,6 @@ pub fn draw_scene<Renderer>(
                     if content.is_empty() {
                         continue;
                     }
-                    let font = crate::fonts::primary();
                     // never let a label spill outside its box
                     let clip = rect.expand(2.0).intersection(viewport).unwrap_or(rect);
                     // iced's cached-text pipeline treats `position` as the
@@ -1943,7 +1994,7 @@ pub fn draw_scene<Renderer>(
                         image.handle(rect.height as u32)
                     };
                     match handle {
-                        crate::ribbon::image::IconHandle::Svg(handle) => {
+                        crate::image::IconHandle::Svg(handle) => {
                             renderer.draw_svg(
                                 svg::Svg {
                                     handle,
@@ -1955,7 +2006,7 @@ pub fn draw_scene<Renderer>(
                                 clip,
                             );
                         }
-                        crate::ribbon::image::IconHandle::Raster(handle) => {
+                        crate::image::IconHandle::Raster(handle) => {
                             // Image: pub fields now (no builder methods)
                             let mut image = iced::advanced::image::Image::new(handle);
                             image.opacity = opacity;
@@ -1976,7 +2027,7 @@ pub fn draw_scene<Renderer>(
                         renderer::Quad {
                             bounds: badge,
                             border: iced::Border {
-                                color: crate::ribbon::theme::shade(theme.keytip_bg, 0.7),
+                                color: crate::theme::shade(theme.keytip_bg, 0.7),
                                 width: theme.border_scale,
                                 radius: theme.button_radius.into(),
                             },
@@ -1991,7 +2042,7 @@ pub fn draw_scene<Renderer>(
                             bounds: badge.size(),
                             size: 9.0.into(),
                             line_height: text::LineHeight::Absolute(11.0.into()),
-                            font: crate::fonts::primary(),
+                            font,
                             align_x: iced::alignment::Horizontal::Center.into(),
                             align_y: iced::alignment::Vertical::Center,
                             shaping: text::Shaping::Basic,

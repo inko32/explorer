@@ -6,13 +6,13 @@ use iced::advanced::renderer;
 use iced::keyboard;
 use iced::mouse;
 use iced::advanced::Shell;
-use iced::{Color, Point, Rectangle, Size, Vector};
+use iced::{Color, Point, Rectangle, Size};
 
-use crate::ribbon::enums::SwatchColorMode;
-use crate::ribbon::framework::RibbonFramework;
-use crate::ribbon::prop::{FontToggle, PropertyKey, PropValue};
-use crate::ribbon::spec::{CommandRef, ControlSpec, MenuItemSpec};
-use crate::ribbon::theme::{self, Theme, STANDARD_COLORS, THEME_COLORS};
+use crate::enums::SwatchColorMode;
+use crate::framework::RibbonFramework;
+use crate::prop::{FontToggle, PropertyKey, PropValue};
+use crate::spec::{CommandRef, ControlSpec, MenuItemSpec};
+use crate::theme::{self, Theme, STANDARD_COLORS, THEME_COLORS};
 
 use super::layout::{chevron, lw, text, wrap_width, Ctx};
 use super::scene::{Cmd, Fill, Node, Scene};
@@ -37,7 +37,7 @@ fn text_bold(scene: &mut Scene, rect: Rectangle, s: impl Into<String>, size: f32
     ));
 }
 
-fn svg(scene: &mut Scene, rect: Rectangle, image: crate::ribbon::image::UiImage, opacity: f32) {
+fn svg(scene: &mut Scene, rect: Rectangle, image: crate::image::UiImage, opacity: f32) {
     scene.push(Node::new(rect, Cmd::Svg { image, tint: None, opacity }));
 }
 
@@ -93,7 +93,7 @@ pub fn popup_scene(ctx: &Ctx, popup: &Popup) -> Option<Scene> {
 
 /// Find the menu items of a dropdown / split button command.
 fn find_menu_items(
-    spec: &crate::ribbon::spec::RibbonSpec,
+    spec: &crate::spec::RibbonSpec,
     cmd: u32,
 ) -> Option<&[MenuItemSpec]> {
     for tab in &spec.tabs {
@@ -146,232 +146,54 @@ fn in_items(items: &[MenuItemSpec], cmd: u32) -> Option<&[MenuItemSpec]> {
 // ---------------------------------------------------------------------------
 // menus
 
-fn menu_row_width(ctx: &Ctx, items: &[MenuItemSpec]) -> f32 {
-    let mut w = 120.0f32;
+fn shared_menu_entries(ctx: &Ctx, items: &[MenuItemSpec]) -> Vec<crate::menu::Entry> {
+    let mut entries = Vec::new();
     for item in items {
-        let Some(cmd) = resolved(item.command.as_ref()) else {
+        let Some(command) = resolved(item.command.as_ref()) else {
             continue;
         };
-        let label = ctx.label(cmd);
-        let mut row = 8.0 + 18.0 + 6.0 + ctx.text_w(&label, 12.0);
-        if !item.items.is_empty() {
-            row += 16.0;
-        }
-        w = w.max(row + 10.0);
+        let mut shared = crate::menu::Item::new(command, ctx.label(command));
+        shared.image = item
+            .image
+            .as_ref()
+            .map(|image| crate::image::UiImage::Named(image.clone()))
+            .or_else(|| ctx.small_image(command));
+        shared.enabled = ctx.enabled(command);
+        shared.checked = ctx.bool_value(command);
+        shared.separator_before = item.separator_before;
+        shared.children = shared_menu_entries(ctx, &item.items);
+        shared.tooltip = Some(command);
+        entries.push(crate::menu::Entry::Item(shared));
     }
-    w
+    entries
+}
+
+fn shared_menu_scene(
+    ctx: &Ctx,
+    items: &[MenuItemSpec],
+    path: &[usize],
+    min_width: f32,
+) -> Scene {
+    let entries = shared_menu_entries(ctx, items);
+    let metrics = crate::menu::Metrics {
+        min_width,
+        font_size: ctx.fonts.menu,
+        border_width: lw(ctx, 1.0),
+        ..crate::menu::Metrics::default()
+    };
+    crate::menu::scene(
+        &entries,
+        path,
+        ctx.state.popup_hover(),
+        &metrics,
+        &crate::menu::MenuTheme::from_ribbon(ctx.theme),
+        &|text, size, _bold| ctx.text_w(text, size),
+    )
 }
 
 /// Vertical menu panel; `path` opens sub-menu panels to the right.
-pub fn menu_scene(ctx: &Ctx, items: &[MenuItemSpec], path: &[usize], base_cmd: u32) -> Scene {
-    let w = menu_row_width(ctx, items);
-    let mut scene = Scene::new(Size::ZERO);
-    panel(&mut scene, Size::new(w, menu_height(ctx, items)), ctx.theme);
-    draw_menu_level(ctx, &mut scene, items, Point::ORIGIN, w, path, 0, base_cmd);
-
-    // sub-menus
-    let mut origin = Point::new(w, 0.0);
-    let mut level_items = items;
-    for &idx in path {
-        let Some(item) = level_items.get(idx) else { break };
-        if item.items.is_empty() {
-            break;
-        }
-        let row_y = menu_row_y(ctx, level_items, idx);
-        let sw = menu_row_width(ctx, &item.items);
-        panel(&mut scene, Size::new(sw, menu_height(ctx, &item.items)), ctx.theme);
-        // move panel origin: draw_level adds origin; we emulate by offset node positions
-        draw_menu_level_offset(
-            ctx,
-            &mut scene,
-            &item.items,
-            origin + Vector::new(0.0, row_y),
-            sw,
-            &[],
-            0,
-            base_cmd,
-        );
-        level_items = &item.items;
-        origin += Vector::new(sw, row_y);
-        let _ = origin;
-    }
-
-    scene.size = Size::new(
-        w + if path.is_empty() {
-            0.0
-        } else {
-            // width of the deepest sub-menu
-            deepest_width(ctx, items, path)
-        },
-        scene_height(ctx, items, path),
-    );
-    scene
-}
-
-fn deepest_width(ctx: &Ctx, items: &[MenuItemSpec], path: &[usize]) -> f32 {
-    let mut items = items;
-    let mut total = 0.0;
-    for &idx in path {
-        let Some(item) = items.get(idx) else { break };
-        let w = menu_row_width(ctx, &item.items);
-        total += w;
-        items = &item.items;
-    }
-    total
-}
-
-fn scene_height(ctx: &Ctx, items: &[MenuItemSpec], path: &[usize]) -> f32 {
-    let mut h = menu_height(ctx, items);
-    let mut items = items;
-    for &idx in path {
-        let Some(item) = items.get(idx) else { break };
-        let row_y = menu_row_y(ctx, items, idx);
-        h = h.max(row_y + menu_height(ctx, &item.items));
-        items = &item.items;
-    }
-    h
-}
-
-fn menu_height(_ctx: &Ctx, items: &[MenuItemSpec]) -> f32 {
-    let mut h = 4.0;
-    for item in items {
-        if item.separator_before {
-            h += 4.0;
-        }
-        let _ = item;
-        h += 25.0;
-    }
-    h + 2.0
-}
-
-fn menu_row_y(ctx: &Ctx, items: &[MenuItemSpec], idx: usize) -> f32 {
-    let mut y = 2.0;
-    for (i, item) in items.iter().enumerate() {
-        if i == idx {
-            return y;
-        }
-        if item.separator_before {
-            y += 4.0;
-        }
-        y += 25.0;
-    }
-    let _ = ctx;
-    y
-}
-
-// menu drawing walks (ctx, scene, layout constants) together — the
-// arity mirrors the recursion state
-#[allow(clippy::too_many_arguments)]
-fn draw_menu_level(
-    ctx: &Ctx,
-    scene: &mut Scene,
-    items: &[MenuItemSpec],
-    origin: Point,
-    w: f32,
-    path: &[usize],
-    level: usize,
-    base_cmd: u32,
-) {
-    draw_menu_level_offset(ctx, scene, items, origin, w, path, level, base_cmd)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_menu_level_offset(
-    ctx: &Ctx,
-    scene: &mut Scene,
-    items: &[MenuItemSpec],
-    origin: Point,
-    w: f32,
-    path: &[usize],
-    level: usize,
-    _base_cmd: u32,
-) {
-    // icon column is always reserved; a vertical separator runs through
-    // the whole menu dividing icons from text
-    quad(
-        scene,
-        Rectangle::new(
-            Point::new(origin.x + 26.0, origin.y + 2.0),
-            Size::new(lw(ctx, 1.0), menu_height(ctx, items) - 4.0),
-        ),
-        Fill::Color(ctx.theme.group_separator),
-        None,
-        0.0,
-    );
-    let mut y = origin.y + 2.0;
-    for (idx, item) in items.iter().enumerate() {
-        if item.separator_before {
-            quad(
-                scene,
-                Rectangle::new(
-                    Point::new(origin.x + 4.0, y),
-                    Size::new(w - 8.0, lw(ctx, 1.0)),
-                ),
-                Fill::Color(ctx.theme.group_separator),
-                None,
-                0.0,
-            );
-            y += 4.0;
-        }
-        let row = Rectangle::new(Point::new(origin.x + 1.0, y), Size::new(w - 2.0, 25.0));
-        let Some(cmd) = resolved(item.command.as_ref()) else {
-            y += 25.0;
-            continue;
-        };
-        let enabled = ctx.enabled(cmd);
-        let has_sub = !item.items.is_empty();
-        let target = if has_sub {
-            Target::SubMenu(idx, level)
-        } else {
-            Target::MenuItem(cmd)
-        };
-        hover_row(ctx, scene, row, target.clone(), true);
-        scene.push(Node::new(row, Cmd::Hit).target(target).tip(cmd));
-        // icon
-        let image = item
-            .image
-            .as_ref()
-            .map(|i| crate::ribbon::image::UiImage::Named(i.clone()))
-            .or_else(|| ctx.small_image(cmd))
-            .unwrap_or_default();
-        svg(
-            scene,
-            Rectangle::new(
-                Point::new(origin.x + 5.0, y + 4.5),
-                Size::new(16.0, 16.0),
-            ),
-            image,
-            if enabled { 1.0 } else { 0.35 },
-        );
-        // the renderer clips labels to this rectangle, so the box must
-        // reach the panel's right padding (12px; submenu rows reserve
-        // the 16px arrow column) or the last glyph is covered
-        let right_pad = if has_sub || path.contains(&idx) { 26.0 } else { 12.0 };
-        text(
-            scene,
-            Rectangle::new(
-                Point::new(origin.x + 30.0, y),
-                Size::new((w - 30.0 - right_pad).max(0.0), 25.0),
-            ),
-            ctx.label(cmd),
-            ctx.fonts.ribbon.menu,
-            if enabled { ctx.theme.text } else { ctx.theme.text_disabled },
-            Horizontal::Left,
-            Vertical::Center,
-        );
-        if has_sub || path.contains(&idx) {
-            svg(
-                scene,
-                Rectangle::new(
-                    Point::new(origin.x + w - 16.0, y + 7.5),
-                    Size::new(10.0, 10.0),
-                ),
-                crate::ribbon::image::UiImage::Icon("keytip_arrow"),
-                if enabled { 0.7 } else { 0.3 },
-            );
-        }
-        y += 25.0;
-    }
+pub fn menu_scene(ctx: &Ctx, items: &[MenuItemSpec], path: &[usize], _base_cmd: u32) -> Scene {
+    shared_menu_scene(ctx, items, path, 120.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -387,7 +209,8 @@ fn app_menu_scene(ctx: &Ctx) -> Scene {
     let has_recent = recent_cmd.is_some();
     let width = left_w + if has_recent { right_w } else { 0.0 };
 
-    let left_h = menu_height(ctx, &menu.items);
+    let left_scene = shared_menu_scene(ctx, &menu.items, &[], left_w);
+    let left_h = left_scene.size.height;
     let mut right_h = 30.0f32;
     if let Some(rc) = recent_cmd
         && let Ok(PropValue::Items(items)) = ctx.fw.get_ui_command_property(rc, PropertyKey::RecentItems)
@@ -399,17 +222,10 @@ fn app_menu_scene(ctx: &Ctx) -> Scene {
     let mut scene = Scene::new(Size::new(width, height));
     panel(&mut scene, Size::new(width, height), ctx.theme);
 
-    // left column: commands
-    draw_menu_level_offset(
-        ctx,
-        &mut scene,
-        &menu.items,
-        Point::ORIGIN,
-        left_w,
-        &[],
-        0,
-        0,
-    );
+    // left column: the same menu component used by dropdowns/context menus
+    for node in left_scene.nodes {
+        scene.push(node);
+    }
 
     // right column: recent items
     if let Some(rc) = recent_cmd {
@@ -426,7 +242,7 @@ fn app_menu_scene(ctx: &Ctx) -> Scene {
             &mut scene,
             Rectangle::new(Point::new(x + 4.0, 6.0), Size::new(right_w - 10.0, 18.0)),
             header,
-            ctx.fonts.ribbon.menu,
+            ctx.fonts.menu,
             ctx.theme.text,
             Horizontal::Left,
             Vertical::Center,
@@ -477,7 +293,7 @@ fn app_menu_scene(ctx: &Ctx) -> Scene {
                     &mut scene,
                     Rectangle::new(Point::new(x + 4.0, y + 2.0), Size::new(right_w - 34.0, 16.0)),
                     label,
-                    ctx.fonts.ribbon.menu,
+                    ctx.fonts.menu,
                     ctx.theme.text,
                     Horizontal::Left,
                     Vertical::Center,
@@ -486,7 +302,7 @@ fn app_menu_scene(ctx: &Ctx) -> Scene {
                     &mut scene,
                     Rectangle::new(Point::new(x + 4.0, y + 17.0), Size::new(right_w - 34.0, 12.0)),
                     desc,
-                    ctx.fonts.ribbon.menu,
+                    ctx.fonts.menu,
                     ctx.theme.group_label,
                     Horizontal::Left,
                     Vertical::Center,
@@ -502,7 +318,7 @@ fn app_menu_scene(ctx: &Ctx) -> Scene {
                 svg(
                     &mut scene,
                     pin.shrink(1.0),
-                    crate::ribbon::image::UiImage::Icon("pin"),
+                    crate::image::UiImage::Icon("pin"),
                     if pinned { 1.0 } else { 0.35 },
                 );
                 y += 36.0;
@@ -551,7 +367,7 @@ fn combo_scene(ctx: &Ctx, cmd: u32) -> Scene {
             &mut scene,
             Rectangle::new(Point::new(10.0, y), Size::new(w - 18.0, 24.0)),
             label.clone(),
-            ctx.fonts.ribbon.menu,
+            ctx.fonts.menu,
             if i == selected { Color::WHITE } else { ctx.theme.text },
             Horizontal::Left,
             Vertical::Center,
@@ -564,7 +380,7 @@ fn combo_scene(ctx: &Ctx, cmd: u32) -> Scene {
 // ---------------------------------------------------------------------------
 // galleries
 
-fn gallery_items(ctx: &Ctx, cmd: u32) -> Vec<(String, Option<crate::ribbon::image::UiImage>, u32)> {
+fn gallery_items(ctx: &Ctx, cmd: u32) -> Vec<(String, Option<crate::image::UiImage>, u32)> {
     let mut out = Vec::new();
     if let Some(col) = ctx
         .value(cmd, PropertyKey::ItemsSource)
@@ -598,9 +414,9 @@ fn gallery_items(ctx: &Ctx, cmd: u32) -> Vec<(String, Option<crate::ribbon::imag
     out
 }
 
-fn gallery_spec(ctx: &Ctx, cmd: u32) -> crate::ribbon::spec::GallerySpec {
+fn gallery_spec(ctx: &Ctx, cmd: u32) -> crate::spec::GallerySpec {
     // locate the gallery control to get its item size
-    fn find(controls: &[ControlSpec], cmd: u32) -> Option<crate::ribbon::spec::GallerySpec> {
+    fn find(controls: &[ControlSpec], cmd: u32) -> Option<crate::spec::GallerySpec> {
         for c in controls {
             match c {
                 ControlSpec::InRibbonGallery(g) if resolved(g.command.as_ref()) == Some(cmd) => {
@@ -624,7 +440,7 @@ fn gallery_spec(ctx: &Ctx, cmd: u32) -> crate::ribbon::spec::GallerySpec {
             }
         }
     }
-    crate::ribbon::spec::GallerySpec::default()
+    crate::spec::GallerySpec::default()
 }
 
 fn gallery_scene(ctx: &Ctx, cmd: u32, scroll: usize) -> Scene {
@@ -636,10 +452,10 @@ fn gallery_scene(ctx: &Ctx, cmd: u32, scroll: usize) -> Scene {
     // centered); each column is as wide as its longest caption plus a
     // trailing space
     let icon = g.item_width.max(g.item_height);
-    let trail = ctx.text_w(" ", ctx.fonts.ribbon.menu);
+    let trail = ctx.text_w(" ", ctx.fonts.menu);
     let mut col_ws = vec![icon + 3.0 + trail; cols];
     for (i, (label, _, _)) in items.iter().enumerate() {
-        let w = icon + 3.0 + ctx.text_w(label, ctx.fonts.ribbon.menu) + trail;
+        let w = icon + 3.0 + ctx.text_w(label, ctx.fonts.menu) + trail;
         col_ws[i % cols] = col_ws[i % cols].max(w);
     }
     let cell_h = 20.0;
@@ -723,7 +539,7 @@ fn gallery_scene(ctx: &Ctx, cmd: u32, scroll: usize) -> Scene {
                     &mut scene,
                     Rectangle::new(Point::new(8.0, y), Size::new(width - 16.0, header_h)),
                     label,
-                    ctx.fonts.ribbon.menu,
+                    ctx.fonts.menu,
                     ctx.theme.group_label,
                     Horizontal::Left,
                     Vertical::Center,
@@ -764,7 +580,7 @@ fn gallery_scene(ctx: &Ctx, cmd: u32, scroll: usize) -> Scene {
                             Size::new((cw - icon - 3.0).max(4.0), cell_h),
                         ),
                         label.clone(),
-                        ctx.fonts.ribbon.menu,
+                        ctx.fonts.menu,
                         ctx.theme.text,
                         Horizontal::Left,
                         Vertical::Center,
@@ -852,9 +668,9 @@ fn color_scene(ctx: &Ctx, cmd: u32) -> Scene {
     let t = Target::ColorSwatch { cmd, sel: SwatchSel::Automatic };
     hover_row(ctx, &mut scene, row, t.clone(), enabled);
     scene.push(Node::new(row, Cmd::Hit).target(t).tip(cmd));
-    text(&mut scene, Rectangle::new(Point::new(10.0, y), Size::new(16.0, 21.0)), "A", ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+    text(&mut scene, Rectangle::new(Point::new(10.0, y), Size::new(16.0, 21.0)), "A", ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
     let auto_label = ctx.str_prop(cmd, PropertyKey::AutomaticColorLabel).unwrap_or_else(|| "Automatic".into());
-    text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 40.0, 21.0)), auto_label, ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+    text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 40.0, 21.0)), auto_label, ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
     y += 22.0;
 
     if !monochrome {
@@ -862,9 +678,9 @@ fn color_scene(ctx: &Ctx, cmd: u32) -> Scene {
         let t = Target::ColorSwatch { cmd, sel: SwatchSel::NoColor };
         hover_row(ctx, &mut scene, row, t.clone(), enabled);
         scene.push(Node::new(row, Cmd::Hit).target(t).tip(cmd));
-        text(&mut scene, Rectangle::new(Point::new(10.0, y), Size::new(16.0, 21.0)), "Ø", ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+        text(&mut scene, Rectangle::new(Point::new(10.0, y), Size::new(16.0, 21.0)), "Ø", ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
         let label = ctx.str_prop(cmd, PropertyKey::NoColorLabel).unwrap_or_else(|| "No Color".into());
-        text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 40.0, 21.0)), label, ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+        text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 40.0, 21.0)), label, ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
         y += 22.0;
     }
 
@@ -892,14 +708,14 @@ fn color_scene(ctx: &Ctx, cmd: u32) -> Scene {
     };
 
     let theme_label = ctx.str_prop(cmd, PropertyKey::ThemeColorsCategoryLabel).unwrap_or_else(|| "Theme Colors".into());
-    text_bold(&mut scene, Rectangle::new(Point::new(8.0, y), Size::new(width - 16.0, 14.0)), theme_label, ctx.fonts.ribbon.menu, ctx.theme.group_label, Horizontal::Left, Vertical::Center);
+    text_bold(&mut scene, Rectangle::new(Point::new(8.0, y), Size::new(width - 16.0, 14.0)), theme_label, ctx.fonts.menu, ctx.theme.group_label, Horizontal::Left, Vertical::Center);
     y += 16.0;
     let tc = theme_colors.clone();
     grid(&mut scene, y, &tc, &|i| SwatchSel::Theme(i));
     y += (theme_colors.len() as f32 / 10.0).ceil() * (swatch + gap) + 2.0;
 
     let std_label = ctx.str_prop(cmd, PropertyKey::StandardColorsCategoryLabel).unwrap_or_else(|| "Standard Colors".into());
-    text_bold(&mut scene, Rectangle::new(Point::new(8.0, y), Size::new(width - 16.0, 14.0)), std_label, ctx.fonts.ribbon.menu, ctx.theme.group_label, Horizontal::Left, Vertical::Center);
+    text_bold(&mut scene, Rectangle::new(Point::new(8.0, y), Size::new(width - 16.0, 14.0)), std_label, ctx.fonts.menu, ctx.theme.group_label, Horizontal::Left, Vertical::Center);
     y += 16.0;
     let sc = standard_colors.clone();
     grid(&mut scene, y, &sc, &|i| SwatchSel::Standard(i));
@@ -907,7 +723,7 @@ fn color_scene(ctx: &Ctx, cmd: u32) -> Scene {
 
     if !recent.is_empty() {
         let label = ctx.str_prop(cmd, PropertyKey::RecentColorsCategoryLabel).unwrap_or_else(|| "Recent Colors".into());
-        text_bold(&mut scene, Rectangle::new(Point::new(8.0, y), Size::new(width - 16.0, 14.0)), label, ctx.fonts.ribbon.menu, ctx.theme.group_label, Horizontal::Left, Vertical::Center);
+        text_bold(&mut scene, Rectangle::new(Point::new(8.0, y), Size::new(width - 16.0, 14.0)), label, ctx.fonts.menu, ctx.theme.group_label, Horizontal::Left, Vertical::Center);
         y += 16.0;
         let rc = recent.clone();
         grid(&mut scene, y, &rc, &|i| SwatchSel::Recent(i));
@@ -919,7 +735,7 @@ fn color_scene(ctx: &Ctx, cmd: u32) -> Scene {
     hover_row(ctx, &mut scene, more, t.clone(), enabled);
     scene.push(Node::new(more, Cmd::Hit).target(t).tip(cmd));
     let label = ctx.str_prop(cmd, PropertyKey::MoreColorsLabel).unwrap_or_else(|| "More Colors…".into());
-    text(&mut scene, Rectangle::new(Point::new(10.0, y), Size::new(width - 20.0, 21.0)), label, ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+    text(&mut scene, Rectangle::new(Point::new(10.0, y), Size::new(width - 20.0, 21.0)), label, ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
 
     scene
 }
@@ -986,7 +802,7 @@ fn font_scene(ctx: &Ctx, cmd: u32, scroll: usize) -> Scene {
             &mut scene,
             Rectangle::new(Point::new(161.0, y), Size::new(42.0, 18.0)),
             *size,
-            ctx.fonts.ribbon.menu,
+            ctx.fonts.menu,
             if selected { Color::WHITE } else { ctx.theme.text },
             Horizontal::Left,
             Vertical::Center,
@@ -1053,8 +869,8 @@ fn font_scene(ctx: &Ctx, cmd: u32, scroll: usize) -> Scene {
     let shrink = Rectangle::new(Point::new(28.0, height - 26.0), Size::new(22.0, 22.0));
     quad(&mut scene, grow, Fill::Color(Color::TRANSPARENT), Some((ctx.theme.border, lw(ctx, 1.0))), ctx.theme.button_radius);
     quad(&mut scene, shrink, Fill::Color(Color::TRANSPARENT), Some((ctx.theme.border, lw(ctx, 1.0))), ctx.theme.button_radius);
-    text(&mut scene, grow, "A↑", ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Center, Vertical::Center);
-    text(&mut scene, shrink, "A↓", ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Center, Vertical::Center);
+    text(&mut scene, grow, "A↑", ctx.fonts.menu, ctx.theme.text, Horizontal::Center, Vertical::Center);
+    text(&mut scene, shrink, "A↓", ctx.fonts.menu, ctx.theme.text, Horizontal::Center, Vertical::Center);
     scene.push(Node::new(grow, Cmd::Hit).target(Target::FontGrow(cmd)).tip(cmd));
     scene.push(Node::new(shrink, Cmd::Hit).target(Target::FontShrink(cmd)).tip(cmd));
 
@@ -1071,14 +887,14 @@ fn overflow_scene(ctx: &Ctx) -> Scene {
     let hidden = ctx.state.overflow_hidden.take().unwrap_or_default();
     ctx.state.overflow_hidden.replace(Some(hidden.clone()));
     let spec = ctx.spec();
-    let mut rows: Vec<(String, Option<crate::ribbon::image::UiImage>, usize)> = Vec::new();
+    let mut rows: Vec<(String, Option<crate::image::UiImage>, usize)> = Vec::new();
     for gi in &hidden {
         let group = &spec.tabs[tab].groups[*gi];
         let label = group.label.clone().unwrap_or_else(|| group.id.clone());
         let image = group
             .image
             .as_ref()
-            .map(|i| crate::ribbon::image::UiImage::Named(i.clone()));
+            .map(|i| crate::image::UiImage::Named(i.clone()));
         rows.push((label, image, *gi));
     }
     let w = rows
@@ -1097,7 +913,7 @@ fn overflow_scene(ctx: &Ctx) -> Scene {
         if let Some(img) = image {
             svg(&mut scene, Rectangle::new(Point::new(8.0, y + 5.0), Size::new(16.0, 16.0)), img.clone(), 1.0);
         }
-        text(&mut scene, Rectangle::new(Point::new(30.0, y), Size::new(w - 38.0, 26.0)), label.clone(), ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+        text(&mut scene, Rectangle::new(Point::new(30.0, y), Size::new(w - 38.0, 26.0)), label.clone(), ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
         y += 26.0;
     }
     scene
@@ -1150,7 +966,7 @@ fn qat_menu_scene(ctx: &Ctx) -> Scene {
         &mut scene,
         Rectangle::new(Point::new(8.0, 2.0), Size::new(width - 16.0, title_h)),
         "Customize Quick Access Toolbar",
-        ctx.fonts.ribbon.menu,
+        ctx.fonts.menu,
         ctx.theme.text,
         Horizontal::Left,
         Vertical::Center,
@@ -1163,8 +979,8 @@ fn qat_menu_scene(ctx: &Ctx) -> Scene {
         .filter(|c| {
             matches!(
                 ctx.fw.command_type(*c),
-                Some(crate::ribbon::enums::CommandType::Action)
-                    | Some(crate::ribbon::enums::CommandType::Boolean)
+                Some(crate::enums::CommandType::Action)
+                    | Some(crate::enums::CommandType::Boolean)
             ) && ctx.value(*c, PropertyKey::Label).is_some()
         })
         .collect();
@@ -1182,9 +998,9 @@ fn qat_menu_scene(ctx: &Ctx) -> Scene {
         let cb = Rectangle::new(Point::new(10.0, y + 5.0), Size::new(12.0, 12.0));
         quad(&mut scene, cb, Fill::Color(Color::WHITE), Some((ctx.theme.border, lw(ctx, 1.0))), ctx.theme.field_radius);
         if in_qat.contains(cmd) {
-            text(&mut scene, cb, "✓", ctx.fonts.ribbon.menu, ctx.theme.selection, Horizontal::Center, Vertical::Center);
+            text(&mut scene, cb, "✓", ctx.fonts.menu, ctx.theme.selection, Horizontal::Center, Vertical::Center);
         }
-        text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 36.0, row_h)), ctx.label(*cmd), ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+        text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 36.0, row_h)), ctx.label(*cmd), ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
         y += row_h;
     }
 
@@ -1199,10 +1015,10 @@ fn qat_menu_scene(ctx: &Ctx) -> Scene {
     scene.push(Node::new(row, Cmd::Hit).target(t));
     let cb = Rectangle::new(Point::new(10.0, y + 5.0), Size::new(12.0, 12.0));
     quad(&mut scene, cb, Fill::Color(Color::WHITE), Some((ctx.theme.border, lw(ctx, 1.0))), 1.0);
-    if ctx.view().qat_dock() == crate::ribbon::enums::ControlDock::Bottom {
-        text(&mut scene, cb, "✓", ctx.fonts.ribbon.menu, ctx.theme.selection, Horizontal::Center, Vertical::Center);
+    if ctx.view().qat_dock() == crate::enums::ControlDock::Bottom {
+        text(&mut scene, cb, "✓", ctx.fonts.menu, ctx.theme.selection, Horizontal::Center, Vertical::Center);
     }
-    text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 36.0, row_h)), "Show Below the Ribbon", ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+    text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 36.0, row_h)), "Show Below the Ribbon", ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
     y += row_h;
 
     // minimize row
@@ -1213,9 +1029,9 @@ fn qat_menu_scene(ctx: &Ctx) -> Scene {
     let cb = Rectangle::new(Point::new(10.0, y + 5.0), Size::new(12.0, 12.0));
     quad(&mut scene, cb, Fill::Color(Color::WHITE), Some((ctx.theme.border, lw(ctx, 1.0))), 1.0);
     if ctx.view().minimized() {
-        text(&mut scene, cb, "✓", ctx.fonts.ribbon.menu, ctx.theme.selection, Horizontal::Center, Vertical::Center);
+        text(&mut scene, cb, "✓", ctx.fonts.menu, ctx.theme.selection, Horizontal::Center, Vertical::Center);
     }
-    text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 36.0, row_h)), "Minimize the Ribbon", ctx.fonts.ribbon.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
+    text(&mut scene, Rectangle::new(Point::new(28.0, y), Size::new(width - 36.0, row_h)), "Minimize the Ribbon", ctx.fonts.menu, ctx.theme.text, Horizontal::Left, Vertical::Center);
 
     scene
 }
@@ -1278,7 +1094,7 @@ pub fn tooltip_scene(ctx: &Ctx, cmd: u32) -> Scene {
     let desc_lines = if desc.is_empty() {
         Vec::new()
     } else {
-        wrap_width(ctx, &desc, ctx.fonts.ribbon.menu, width - 20.0)
+        wrap_width(ctx, &desc, ctx.fonts.menu, width - 20.0)
     };
     let keytip = ctx.keytip(cmd);
     let key_line = if ctx.state.keytips { None } else { keytip.map(|k| format!("Alt, {k}")) };
@@ -1306,7 +1122,7 @@ pub fn tooltip_scene(ctx: &Ctx, cmd: u32) -> Scene {
             Size::new(width - 16.0, 18.0),
         ),
         title,
-        ctx.fonts.ribbon.menu,
+        ctx.fonts.menu,
         ctx.theme.text,
         Horizontal::Left,
         Vertical::Center,
@@ -1319,7 +1135,7 @@ pub fn tooltip_scene(ctx: &Ctx, cmd: u32) -> Scene {
                 Size::new(width - 16.0, 13.0),
             ),
             line.clone(),
-            ctx.fonts.ribbon.menu,
+            ctx.fonts.menu,
             ctx.theme.group_label,
             Horizontal::Left,
             Vertical::Center,
@@ -1350,6 +1166,7 @@ pub fn tooltip_scene(ctx: &Ctx, cmd: u32) -> Scene {
 pub struct RibbonOverlay<'a, Message, Th, Renderer> {
     pub fw: &'a RibbonFramework,
     pub theme: &'a Theme,
+    pub font: iced::Font,
     pub state: &'a mut State,
     pub scene: Scene,
     pub tooltip: bool,
@@ -1372,29 +1189,8 @@ impl<'a, Message, Th, Renderer> RibbonOverlay<'a, Message, Th, Renderer> {
     /// size comes from Widget::overlay's `window` parameter).
     pub fn position(&mut self) {
         let size = self.scene.size;
-        let bounds = self.window;
-        let mut pos = self.origin;
-        if pos.x + size.width > bounds.width - 2.0 {
-            // out of the window on the right: align the menu's right
-            // border with the clicked element's right border
-            let right_aligned = self.origin.x + self.width_hint - size.width;
-            pos.x = if right_aligned >= 2.0 {
-                right_aligned
-            } else {
-                (bounds.width - size.width - 2.0).max(2.0)
-            };
-        }
-        if pos.y + size.height > bounds.height - 2.0 {
-            // flip above the origin if there is more space
-            let above = self.origin.y - size.height;
-            if above > 0.0 {
-                pos.y = above.max(2.0);
-            } else {
-                pos.y = (bounds.height - size.height - 2.0).max(2.0);
-            }
-        }
-        self.origin = pos;
-        self.layout = iced::advanced::Layout::new(size).move_to(pos);
+        self.origin = crate::menu::position(self.origin, self.width_hint, size, self.window);
+        self.layout = iced::advanced::Layout::new(size).move_to(self.origin);
     }
 }
 
@@ -1420,6 +1216,7 @@ where
             self.layout.position(),
             &self.layout.bounds(),
             self.theme,
+            self.font,
             self.alpha,
         );
     }
