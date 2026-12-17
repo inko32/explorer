@@ -363,9 +363,9 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
                 // hosted by the side-channel popup — nothing in-window
             } else {
                 let el = if state.menu_cfg.layout.popup {
-                    crate::menu::host(open, &state.menu_cfg, skin)
+                    crate::menu::host(open, state)
                 } else {
-                    crate::menu::layer(open, &state.menu_cfg, skin)
+                    crate::menu::layer(open, state)
                 };
                 s = s.push(el);
             }
@@ -388,9 +388,9 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
             && !state.menu_popup
         {
             let el = if state.menu_cfg.layout.popup {
-                crate::menu::host(open, &state.menu_cfg, skin)
+                crate::menu::host(open, state)
             } else {
-                crate::menu::layer(open, &state.menu_cfg, skin)
+                crate::menu::layer(open, state)
             };
             let mut s: iced::widget::Stack<Element<'_, Message>> = stack![framed];
             if let Some(b) = drag_icon_badge(state, skin) {

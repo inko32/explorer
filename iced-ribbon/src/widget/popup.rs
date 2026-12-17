@@ -177,9 +177,7 @@ fn shared_menu_scene(
     let entries = shared_menu_entries(ctx, items);
     let metrics = crate::menu::Metrics {
         min_width,
-        font_size: ctx.fonts.menu,
-        border_width: lw(ctx, 1.0),
-        ..crate::menu::Metrics::default()
+        ..crate::menu::Metrics::ribbon_popup(ctx.fonts.menu, lw(ctx, 1.0))
     };
     crate::menu::scene(
         &entries,

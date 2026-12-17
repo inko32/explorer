@@ -6,18 +6,18 @@
 //! This module owns: loading + validation (`MenuCfg::load`), file-type
 //! detection (`groups_for`), menu construction (`build_*`), the open
 //! backend + YAML-defined commands (`open_files` / `run_custom`) and the
-//! reusable renderer (`view` + the `OnRightFree` background wrapper).
+//! ribbon-popup menu hosts (`layer` / `host` / `paint_popup`) + the
+//! `OnRightFree` background wrapper.
 
 use std::path::{Path, PathBuf};
 
 use iced::Widget as _;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Layout, Shell, layout, overlay, renderer};
-use iced::{Color, Element, Length, Point, Rectangle, Size, Vector, mouse};
+use iced::{Element, Length, Point, Rectangle, Size, Vector, mouse};
 use serde::Deserialize;
 
-use crate::model::Message;
-use crate::ui_common::skin;
+use crate::model::{Explorer, Message};
 
 // ---------------------------------------------------------------------------
 // configuration (assets/menu.yaml)
@@ -108,37 +108,14 @@ impl Default for KdeCfg {
 }
 
 
-/// Windows-style menu metrics.
-#[derive(Clone, Copy, Debug, Deserialize)]
+/// Context-menu hosting options. Menu geometry and colors come from
+/// the shared ribbon popup layout (`iced_ribbon::menu`).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct LayoutCfg {
-    pub min_width: f32,
-    pub item_height: f32,
-    pub gutter: f32,
-    pub icon_size: f32,
-    pub separator_height: f32,
-    pub pad_h: f32,
-    pub font_size: f32,
-    pub corner_radius: f32,
     /// Render the menu as an independent overlay layer (experimental;
     /// default false = in-window rendering with a modal shield).
     pub popup: bool,
-}
-
-impl Default for LayoutCfg {
-    fn default() -> Self {
-        Self {
-            min_width: 220.0,
-            item_height: 24.0,
-            gutter: 28.0,
-            icon_size: 16.0,
-            separator_height: 9.0,
-            pad_h: 6.0,
-            font_size: 12.0,
-            corner_radius: 0.0,
-            popup: false,
-        }
-    }
 }
 
 /// Defaults for a built-in command id (`commands:` section).
@@ -605,43 +582,19 @@ pub fn open_files(cfg: &MenuCfg, paths: &[PathBuf]) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// renderer (reusable: every menu kind draws through view())
+// renderer (every menu kind draws the shared ribbon-popup scene)
 
-/// Windows-style context menu. Reusable: pure view of the resolved
-/// entries; the caller positions it (ui.rs floats it at the anchor).
-fn shared_metrics(l: &LayoutCfg) -> iced_ribbon::menu::Metrics {
-    let border = crate::theme::border_w(1.0);
-    iced_ribbon::menu::Metrics {
-        min_width: l.min_width,
-        item_height: l.item_height,
-        gutter: l.gutter,
-        icon_size: l.icon_size,
-        separator_height: l.separator_height,
-        pad_h: l.pad_h,
-        font_size: l.font_size,
-        corner_radius: l.corner_radius,
-        border_width: border,
-        vertical_padding: border,
-        shortcut_gap: l.gutter,
-        submenu_arrow_width: 16.0,
-        icon_rule: false,
-    }
+/// Ribbon popup metrics + theme: context menus render with the exact
+/// same layout as ribbon dropdowns (e.g. Properties and Filters).
+fn shared_metrics(state: &Explorer) -> iced_ribbon::menu::Metrics {
+    iced_ribbon::menu::Metrics::ribbon_popup(
+        state.fonts.ribbon.menu,
+        crate::theme::border_w(1.0),
+    )
 }
 
-fn shared_theme(skin: skin::Skin) -> iced_ribbon::menu::MenuTheme {
-    iced_ribbon::menu::MenuTheme {
-        background: skin.menu_bg,
-        border: skin.menu_border,
-        text: skin.text,
-        text_disabled: skin.disabled,
-        shortcut: skin.subtle,
-        hover: skin.hover,
-        hover_border: Some(skin.nav_hover_border),
-        separator: skin.menu_section_border,
-        checked: skin.accent,
-        shadow: Color { a: 0.25, ..skin.text },
-        border_width: crate::theme::border_w(1.0),
-    }
+fn ribbon_theme(state: &Explorer) -> iced_ribbon::Theme {
+    crate::ribbon::theme(state.dark, state.disabled_gray, state.scale_dpi(), state.focused)
 }
 
 fn shared_entries(entries: &[Entry]) -> Vec<iced_ribbon::menu::Entry> {
@@ -679,8 +632,7 @@ fn menu_event(event: iced_ribbon::menu::Event) -> Option<Message> {
 
 fn menu_scene(
     open: &Open,
-    cfg: &MenuCfg,
-    skin: skin::Skin,
+    state: &Explorer,
     measure: &dyn Fn(&str, f32, bool) -> f32,
 ) -> iced_ribbon::widget::scene::Scene {
     let entries = shared_entries(&open.entries);
@@ -691,17 +643,20 @@ fn menu_scene(
         &entries,
         &[],
         hover.as_ref(),
-        &shared_metrics(&cfg.layout),
-        &shared_theme(skin),
+        &shared_metrics(state),
+        &iced_ribbon::menu::MenuTheme::from_ribbon(&ribbon_theme(state)),
         measure,
     )
 }
 
 /// The entry index under a menu-local `y`, using the shared row geometry.
-pub(crate) fn hover_at(entries: &[Entry], y: f32, l: &LayoutCfg) -> Option<usize> {
-    iced_ribbon::menu::hover_at_by(entries, y, &shared_metrics(l), |entry| {
-        matches!(entry, Entry::Item(_))
-    })
+pub(crate) fn hover_at(entries: &[Entry], y: f32) -> Option<usize> {
+    iced_ribbon::menu::hover_at_by(
+        entries,
+        y,
+        &iced_ribbon::menu::Metrics::default(),
+        |entry| matches!(entry, Entry::Item(_)),
+    )
 }
 
 /// Right-click wrapper for the folder-view background: children first
@@ -843,23 +798,20 @@ mod tests {
 
     #[test]
     fn hover_hit_test_matches_row_geometry() {
-        let c = cfg();
-        let l = &c.layout;
         let item = || Entry::Item(Item::plain("x", "x".into()));
         let entries = vec![item(), Entry::Sep, item()];
-        let b = crate::theme::border_w(1.0);
-        let h = l.item_height;
-        let s = l.separator_height;
-        // on the border / over a separator / below the last row: nothing
-        assert_eq!(hover_at(&entries, b - 0.5, l), None);
-        assert_eq!(hover_at(&entries, b + h + s / 2.0, l), None);
-        assert_eq!(hover_at(&entries, b + 2.0 * h + s + 1.0, l), None);
+        let m = iced_ribbon::menu::Metrics::default();
+        let (b, h, s) = (m.vertical_padding, m.item_height, m.separator_height);
+        // on the padding / over a separator / below the last row: nothing
+        assert_eq!(hover_at(&entries, b - 0.5), None);
+        assert_eq!(hover_at(&entries, b + h + s / 2.0), None);
+        assert_eq!(hover_at(&entries, b + 2.0 * h + s + 1.0), None);
         // the first and last rows resolve in both directions — the
         // hit-test is order-independent, unlike enter/exit pairs
-        assert_eq!(hover_at(&entries, b + 0.5, l), Some(0));
-        assert_eq!(hover_at(&entries, b + h - 0.5, l), Some(0));
-        assert_eq!(hover_at(&entries, b + h + s + 0.5, l), Some(2));
-        assert_eq!(hover_at(&entries, b + 2.0 * h + s - 0.5, l), Some(2));
+        assert_eq!(hover_at(&entries, b + 0.5), Some(0));
+        assert_eq!(hover_at(&entries, b + h - 0.5), Some(0));
+        assert_eq!(hover_at(&entries, b + h + s + 0.5), Some(2));
+        assert_eq!(hover_at(&entries, b + 2.0 * h + s - 0.5), Some(2));
     }
 
     fn resolve_all(c: &MenuCfg, specs: &[ItemSpec]) -> Vec<Entry> {
@@ -989,8 +941,7 @@ mod tests {
 /// Paint the shared menu scene for the Wayland xdg_popup host.
 pub fn paint_popup(
     open: &Open,
-    cfg: &MenuCfg,
-    skin: skin::Skin,
+    state: &Explorer,
     scale: f32,
 ) -> Option<crate::drag_paint::DragVisual> {
     use crate::drag_paint::{Canvas, draw_text_weighted, rgba255, text_size_weighted};
@@ -999,8 +950,13 @@ pub fn paint_popup(
     if open.entries.is_empty() {
         return None;
     }
+    let skin = if state.dark {
+        crate::theme::dark()
+    } else {
+        crate::theme::light()
+    };
     let scale = scale.max(1.0);
-    let scene = menu_scene(open, cfg, skin, &|text, size, bold| {
+    let scene = menu_scene(open, state, &|text, size, bold| {
         text_size_weighted(text, size, bold).0
     });
     if scene.size.width <= 0.0 || scene.size.height <= 0.0 {
@@ -1117,35 +1073,38 @@ pub fn paint_popup(
 }
 
 /// Menu layer for ui.rs (default in-window rendering).
-pub fn layer<'a>(open: &'a Open, cfg: &'a MenuCfg, skin: skin::Skin) -> Element<'a, Message> {
-    let scene = menu_scene(open, cfg, skin, &|text, size, bold| {
-        text.chars().count() as f32 * size * if bold { 0.60 } else { 0.58 }
+pub fn layer<'a>(open: &'a Open, state: &'a Explorer) -> Element<'a, Message> {
+    let scene = menu_scene(open, state, &|text, size, _bold| {
+        crate::text_metrics::measure(text, size, crate::fonts::primary()).0
     });
     iced_ribbon::menu::layer(
         scene,
         Point::new(open.x, open.y),
+        ribbon_theme(state),
         crate::fonts::primary(),
         menu_event,
-        cfg.settings.menu_click_through.0,
+        state.menu_cfg.settings.menu_click_through.0,
     )
 }
 
 /// Independent overlay host for `menu.yaml layout.popup: true`.
-pub fn host<'a>(open: &'a Open, cfg: &'a MenuCfg, skin: skin::Skin) -> Element<'a, Message> {
+pub fn host<'a>(open: &'a Open, state: &'a Explorer) -> Element<'a, Message> {
     let hover = open
         .hover
         .map(|index| iced_ribbon::widget::Target::MenuItem(index as u32));
+    let ribbon_theme = ribbon_theme(state);
     iced_ribbon::menu::host(
         iced_ribbon::menu::Menu {
             entries: shared_entries(&open.entries),
             open_path: Vec::new(),
             hover,
             origin: Point::new(open.x, open.y),
-            metrics: shared_metrics(&cfg.layout),
-            theme: shared_theme(skin),
+            metrics: shared_metrics(state),
+            theme: iced_ribbon::menu::MenuTheme::from_ribbon(&ribbon_theme),
+            ribbon_theme,
         },
         crate::fonts::primary(),
         menu_event,
-        cfg.settings.menu_click_through.0,
+        state.menu_cfg.settings.menu_click_through.0,
     )
 }

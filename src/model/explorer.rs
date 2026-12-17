@@ -1175,8 +1175,7 @@ impl Explorer {
                         if self.menu_popup
                             && let Some(open) = &mut self.menu
                         {
-                            let hit =
-                                crate::menu::hover_at(&open.entries, y, &self.menu_cfg.layout);
+                            let hit = crate::menu::hover_at(&open.entries, y);
                             if hit != open.hover {
                                 open.hover = hit;
                                 self.repaint_menu_popup();
@@ -1190,8 +1189,7 @@ impl Explorer {
                         if self.menu_popup
                             && let Some(open) = &self.menu
                         {
-                            let hit =
-                                crate::menu::hover_at(&open.entries, y, &self.menu_cfg.layout);
+                            let hit = crate::menu::hover_at(&open.entries, y);
                             let enabled = hit.is_some_and(|i| {
                                 matches!(
                                     open.entries.get(i),

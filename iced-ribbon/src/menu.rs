@@ -96,6 +96,19 @@ impl Default for Metrics {
     }
 }
 
+impl Metrics {
+    /// The shared menu layout used by ribbon dropdowns/context popups
+    /// and application context menus.
+    pub fn ribbon_popup(font_size: f32, border_width: f32) -> Self {
+        Self {
+            min_width: 120.0,
+            font_size,
+            border_width,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct MenuTheme {
     pub background: Color,
@@ -589,13 +602,19 @@ fn update_scene<Message>(
 /// A laid-out scene widget used by the default stacked menu layer.
 pub struct MenuWidget<Message> {
     scene: Scene,
+    ribbon_theme: Theme,
     font: Font,
     mapper: Mapper<Message>,
 }
 
 impl<Message> MenuWidget<Message> {
-    pub fn new(scene: Scene, font: Font, mapper: Mapper<Message>) -> Self {
-        Self { scene, font, mapper }
+    pub fn new(
+        scene: Scene,
+        ribbon_theme: Theme,
+        font: Font,
+        mapper: Mapper<Message>,
+    ) -> Self {
+        Self { scene, ribbon_theme, font, mapper }
     }
 }
 
@@ -625,9 +644,7 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer> for 
             renderer,
             layout.position(),
             viewport,
-            // draw_scene needs the full ribbon theme only for disabled-image
-            // policy; menu icons already carry their final opacity.
-            &Theme::windows8(),
+            &self.ribbon_theme,
             self.font,
             1.0,
         );
@@ -723,11 +740,12 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer> for 
 pub fn layer<'a, Message: Clone + 'static>(
     scene: Scene,
     origin: Point,
+    ribbon_theme: Theme,
     font: Font,
     mapper: Mapper<Message>,
     click_through: bool,
 ) -> Element<'a, Message> {
-    let menu = iced::widget::float(MenuWidget::new(scene, font, mapper)).translate(
+    let menu = iced::widget::float(MenuWidget::new(scene, ribbon_theme, font, mapper)).translate(
         move |bounds, viewport| {
             let position = position(origin, 0.0, bounds.size(), viewport.size());
             Vector::new(position.x - bounds.x, position.y - bounds.y)
@@ -752,6 +770,7 @@ pub struct Menu {
     pub origin: Point,
     pub metrics: Metrics,
     pub theme: MenuTheme,
+    pub ribbon_theme: Theme,
 }
 
 /// Independent iced overlay host.
@@ -823,6 +842,7 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer> for 
         let scene_size = scene.size;
         vec![overlay::Element::new(Box::new(MenuOverlay {
             scene,
+            ribbon_theme: &menu.ribbon_theme,
             font: self.font,
             layout: Layout::new(scene_size).move_to(position),
             window,
@@ -832,8 +852,9 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer> for 
     }
 }
 
-struct MenuOverlay<Message> {
+struct MenuOverlay<'a, Message> {
     scene: Scene,
+    ribbon_theme: &'a Theme,
     font: Font,
     layout: Layout,
     window: Size,
@@ -841,7 +862,9 @@ struct MenuOverlay<Message> {
     click_through: bool,
 }
 
-impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer> for MenuOverlay<Message> {
+impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer>
+    for MenuOverlay<'_, Message>
+{
     fn draw(
         &self,
         renderer: &mut iced::Renderer,
@@ -855,7 +878,7 @@ impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer> for 
             renderer,
             self.layout.position(),
             &Rectangle::with_size(self.window),
-            &Theme::windows8(),
+            self.ribbon_theme,
             self.font,
             1.0,
         );
