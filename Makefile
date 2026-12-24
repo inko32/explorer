@@ -35,7 +35,7 @@ TARGET      ?= x86_64-unknown-linux-gnu
 # re-applies the patch. The patch is purely additive, so it should apply
 # cleanly; if not, git apply reports the conflict and it has to be
 # re-placed by hand (rare; ~30 lines).
-ICED_REV     := 2603a80a0cf376d22d1475fb9da548607d0580ac
+ICED_REV     := 1778a675d3183f40c2e7cc2ab3234fe03cdba734
 ICED_PATCH   := $(CURDIR)/deps/iced-raw-handle.patch
 # (same dir as CARGO_TARGET_DIR; spelled via TMPROOT because this block
 # is parsed before the CARGO_TARGET_DIR export below)

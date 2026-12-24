@@ -1,6 +1,6 @@
 [package]
 name = "explorer"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Windows-style file explorer for Linux (Wayland/X11) and Windows, built with iced"
 license = "MIT"
@@ -30,7 +30,7 @@ cpu-render = []
 # only the unix build wants — cargo would otherwise unify the feature
 # into the Windows build, where winit's `platform::wayland` is compiled
 # out and the raw-handle overlay patch fails to build).
-iced = { git = "https://github.com/iced-rs/iced", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac", default-features = false, features = ["vello-cpu", "crisp", "thread-pool", "svg", "image", "canvas", "advanced"] } # wgpu primary + vello-cpu fallback (D17); pick at runtime via --render
+iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = ["vello-cpu", "crisp", "thread-pool", "svg", "image", "canvas", "advanced"] } # wgpu primary + vello-cpu fallback (D17); pick at runtime via --render
 
 serde = { version = "1", features = ["derive"] }
 serde_yaml = { package = "yaml_serde", version = "0.10" }
@@ -53,7 +53,7 @@ cosmic-text = { git = "https://github.com/hecrj/cosmic-text.git", rev = "6adc236
 # [dependencies]: cargo would otherwise unify the feature into the
 # Windows build, where winit's `platform::wayland` is compiled out and
 # the raw-handle overlay patch fails to build).
-iced = { git = "https://github.com/iced-rs/iced", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac", default-features = false, features = ["wayland"] }
+iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = ["wayland"] }
 gio  = "0.22"  # GIO backend for the VFS (local fs, volumes, trash)
 glib = "0.22"  # gio companion
 # winit/iced have no Wayland data-device, xdg_popup hosting, or toplevel
