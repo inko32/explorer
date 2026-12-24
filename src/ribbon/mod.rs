@@ -1,77 +1,10 @@
-//! Ribbon subsystem — a faithful Rust/iced re-implementation of the
-//! Windows Ribbon Framework API (`UIRibbon.dll`), developed for the
-//! explorer, plus the explorer's commanding backend.
+//! Explorer's commanding backend for the reusable `iced-ribbon` crate.
 //!
-//! Framework modules (the public API mirrors the COM interfaces of the
-//! original):
-//!
-//! | `UIRibbon.h`                | this module                        |
-//! |-----------------------------|------------------------------------|
-//! | `IUIFramework`              | [`RibbonFramework`]                |
-//! | `IUIRibbon`                 | [`RibbonView`]                     |
-//! | `IUIApplication`            | [`UiApplication`]                  |
-//! | `IUICommandHandler`         | [`CommandHandler`]                 |
-//! | `IUISimplePropertySet`      | [`PropertySet`] / [`SimplePropertySet`] |
-//! | `IUICollection`             | [`UiCollection`]                   |
-//! | `IUICollectionChangedEvent` | [`OnCollectionChanged`]            |
-//! | `IUIContextualUI`           | [`ContextualUi`]                   |
-//! | `IUIImage`                  | [`UiImage`]                        |
-//! | `UI_PKEY_*`                 | [`PropertyKey`] + [`PropValue`]    |
-//! | `UI_EXECUTIONVERB` etc.     | [`enums`]                          |
-//!
-//! Instead of compiled ribbon markup (`.ribbon` XML resources), the ribbon
-//! is declared in YAML (`assets/ribbon.yaml`) and loaded with
-//! [`RibbonFramework::load_ui`]. The [`widget`] module provides the iced
-//! widget. The commanding backend (`cmd`, `Snapshot`, `Ribbon`, `view`)
-//! maps framework executions onto explorer [`Message`]s.
-
-// Framework modules mirror the COM API surface of UIRibbon.dll even where
-// the explorer does not use every entry point yet — allow the unused
-// parts without dead-code noise (bin crates lint unused `pub` items).
-#[allow(dead_code)]
-pub mod collection;
-#[allow(dead_code)]
-pub mod enums;
-#[allow(dead_code)]
-pub mod framework;
-#[allow(dead_code)]
-pub mod icons;
-#[allow(dead_code)]
-pub mod image;
-#[allow(dead_code)]
-pub mod prop;
-#[allow(dead_code)]
-pub mod spec;
-#[allow(dead_code)]
-pub mod theme;
-#[allow(dead_code)]
-pub mod widget;
-
-#[cfg(test)]
-mod framework_tests;
+//! The framework and widget live in `iced-ribbon/`; this module owns the
+//! Explorer command IDs, state snapshots, message dispatch, assets, and theme.
 
 #[allow(unused_imports)]
-pub use collection::{OnCollectionChanged, UiCollection};
-#[allow(unused_imports)]
-pub use enums::*;
-#[allow(unused_imports)]
-pub use framework::{
-    CommandHandler, ContextualUi, RibbonError, RibbonEvent, RibbonFramework,
-    RibbonView, UiApplication,
-};
-#[allow(unused_imports)]
-pub use image::UiImage;
-#[allow(unused_imports)]
-pub use prop::{FontProps, PropertyKey, PropertySet, PropValue, SimplePropertySet};
-#[allow(unused_imports)]
-pub use spec::{
-    AppMenuSpec, ControlSpec, CtrlSize, GroupSpec, MenuItemSpec, QatSpec,
-    RibbonSpec, TabSpec,
-};
-#[allow(unused_imports)]
-pub use theme::{hsb_to_rgb, ContextualColor, Theme};
-
-pub type Result<T> = std::result::Result<T, RibbonError>;
+pub use iced_ribbon::*;
 
 // ---------------------------------------------------------------------------
 // explorer commanding backend
@@ -1179,18 +1112,6 @@ impl Ribbon {
     }
 }
 
-/// A contextual tab-set block for the window title bar (Win8 chrome):
-/// the colored block sits exactly above its tabs on the ribbon strip.
-pub struct ContextualBlock {
-    pub label: String,
-    pub color: iced::Color,
-    /// x/width in ribbon-widget coordinates (= title-bar content coords).
-    pub x: f32,
-    pub w: f32,
-    pub first_tab: usize,
-    pub last_tab: usize,
-}
-
 impl Ribbon {
     /// Visible contextual sets with their on-strip geometry (empty when
     /// no contextual tab is available).
@@ -1428,8 +1349,33 @@ pub fn theme(dark: bool, gray_disabled: bool, scale_dpi: f32, focused: bool) -> 
     t
 }
 
+fn resolve_image(name: &str, size: u32, dark: bool) -> Option<iced_ribbon::IconHandle> {
+    let skin = if dark {
+        crate::ui_common::skin::dark()
+    } else {
+        crate::ui_common::skin::light()
+    };
+    crate::icon::handle(name, size, &skin).map(|handle| match handle {
+        crate::icon::IconHandle::Svg(handle) => iced_ribbon::IconHandle::Svg(handle),
+        crate::icon::IconHandle::Png(handle) => iced_ribbon::IconHandle::Raster(handle),
+    })
+}
+
+pub fn font_sizes(state: &Explorer) -> iced_ribbon::FontSizes {
+    iced_ribbon::FontSizes {
+        tab: state.fonts.ribbon.tab,
+        button_large: state.fonts.ribbon.button_large,
+        button_small: state.fonts.ribbon.button_small,
+        group_label: state.fonts.ribbon.group_label,
+        keytip: state.fonts.ribbon.keytip,
+        menu: state.fonts.ribbon.menu,
+        glyph: state.fonts.ribbon.glyph,
+    }
+}
+
 /// The ribbon element (iced widget bound to our framework).
 pub fn view(state: &Explorer) -> Element<'_, Message> {
+    crate::ribbon::image::set_resolver(resolve_image);
     crate::ribbon::image::set_dark(state.dark);
     let ignore_when_unfocused = state
         .ribbon
@@ -1444,7 +1390,13 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
             state.scale_dpi(),
             state.focused,
         ))
-        .fonts(state.fonts.clone())
+        .fonts(font_sizes(state))
+        .native_popups(state.dnd_wl.is_some())
+        .font(crate::fonts::primary())
+        .timings(
+            u64::from(crate::theme::fade_ms()),
+            crate::theme::double_click_ms(),
+        )
         // a rubber-band drag in the folder pane owns the pointer: the
         // ribbon goes inert (no hover feedback/tooltips) until it ends
         .responsive((state.focused || !ignore_when_unfocused) && state.marquee.is_none())

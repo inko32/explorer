@@ -22,16 +22,16 @@ use iced::keyboard;
 use iced::mouse;
 use iced::overlay;
 use iced::{
-    Background, Color, Length, Point, Rectangle, Size,
+    Background, Color, Font, Length, Point, Rectangle, Size,
     Theme as IcedTheme, Vector,
 };
 
-use crate::ribbon::enums::{EventLocation, EventType, ExecutionVerb};
-use crate::ribbon::framework::RibbonFramework;
-use crate::ribbon::prop::{PropertyKey, PropValue};
-use crate::ribbon::spec::ControlSpec;
-use crate::ribbon::theme::Theme;
-use crate::ribbon::RibbonEvent;
+use crate::enums::{EventLocation, EventType, ExecutionVerb};
+use crate::framework::RibbonFramework;
+use crate::prop::{PropertyKey, PropValue};
+use crate::spec::ControlSpec;
+use crate::theme::Theme;
+use crate::RibbonEvent;
 
 pub use state::{close_all_popups, EditState, Popup, PopupKind, State, SwatchSel, Target};
 
@@ -39,6 +39,33 @@ use layout::Ctx;
 use scene::{Cmd, Fill, Scene};
 use state::Target::*;
 
+
+/// Font sizes in px at 100% scaling. Applications can construct these from
+/// their own configuration without making the ribbon crate load global files.
+#[derive(Clone, Copy, Debug)]
+pub struct FontSizes {
+    pub tab: f32,
+    pub button_large: f32,
+    pub button_small: f32,
+    pub group_label: f32,
+    pub keytip: f32,
+    pub menu: f32,
+    pub glyph: f32,
+}
+
+impl Default for FontSizes {
+    fn default() -> Self {
+        Self {
+            tab: 12.0,
+            button_large: 12.0,
+            button_small: 12.0,
+            group_label: 12.0,
+            keytip: 12.0,
+            menu: 12.0,
+            glyph: 12.0,
+        }
+    }
+}
 
 /// Hover dwell time before a tooltip appears.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
@@ -49,11 +76,17 @@ pub struct Ribbon<'a, Message, Th = IcedTheme, Renderer = iced::Renderer> {
     fw: &'a RibbonFramework,
     theme: Theme,
     /// Font sizes (assets/fonts.yaml); defaults are all 12px.
-    fonts: crate::fonts::FontSizes,
+    fonts: FontSizes,
+    font: Font,
+    fade_ms: u64,
+    double_click_ms: u64,
     on_event: Option<Box<dyn Fn(RibbonEvent) -> Message + 'a>>,
     /// When false the ribbon is inert: no input, no hover feedback, no
     /// overlays (unfocused window).
     responsive: bool,
+    /// Let the application host popups in native off-window surfaces
+    /// (e.g. Wayland `xdg_popup`) instead of in-window overlays.
+    native_popups: bool,
     _phantom: std::marker::PhantomData<(Th, Renderer)>,
 }
 
@@ -63,9 +96,13 @@ impl<'a, Message, Th, Renderer> Ribbon<'a, Message, Th, Renderer> {
         Self {
             fw,
             theme: Theme::windows10(),
-            fonts: crate::fonts::FontSizes::load(),
+            fonts: FontSizes::default(),
+            font: Font::DEFAULT,
+            fade_ms: 300,
+            double_click_ms: 400,
             on_event: None,
             responsive: true,
+            native_popups: false,
             _phantom: std::marker::PhantomData,
         }
     }
@@ -77,15 +114,34 @@ impl<'a, Message, Th, Renderer> Ribbon<'a, Message, Th, Renderer> {
         self
     }
 
+    /// Enable off-window native popup hosting through [`crate::RibbonView`].
+    pub fn native_popups(mut self, enabled: bool) -> Self {
+        self.native_popups = enabled;
+        self
+    }
+
     /// Use a custom [`Theme`] instead of the Windows 10 default.
     pub fn theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
         self
     }
 
-    /// Font sizes for every ribbon text run (assets/fonts.yaml).
-    pub fn fonts(mut self, fonts: crate::fonts::FontSizes) -> Self {
+    /// Font sizes for every ribbon text run.
+    pub fn fonts(mut self, fonts: FontSizes) -> Self {
         self.fonts = fonts;
+        self
+    }
+
+    /// Font family used for text and measurement.
+    pub fn font(mut self, font: Font) -> Self {
+        self.font = font;
+        self
+    }
+
+    /// Focus-loss popup fade and double-click/preview timing.
+    pub fn timings(mut self, fade_ms: u64, double_click_ms: u64) -> Self {
+        self.fade_ms = fade_ms;
+        self.double_click_ms = double_click_ms;
         self
     }
 
@@ -134,7 +190,7 @@ where
                 if let Some(w) = cache.borrow().get(&key) {
                     return *w;
                 }
-                let w = text_measure(*renderer_ref, s, size);
+                let w = text_measure(*renderer_ref, s, size, self.font);
                 cache.borrow_mut().insert(key, w);
                 w
             };
@@ -154,6 +210,7 @@ where
                 .collect(),
         );
         let size = scene.size;
+        state.ribbon_width = size.width;
         state.scene = Some(scene);
         tree.size = size;
     }
@@ -176,6 +233,7 @@ where
                 layout.position(),
                 viewport,
                 &self.theme,
+                self.font,
                 1.0,
             );
         }
@@ -201,6 +259,7 @@ where
     ) {
         let event = event.clone();
         let state = tree.state.downcast_mut::<State>();
+        state.double_click_ms = self.double_click_ms;
         let origin = layout.position();
         let bounds = layout.bounds();
 
@@ -208,12 +267,21 @@ where
         // app views gray the folder/nav panes while a popup is open;
         // the message forces a view
         // rebuild. Checked here so every open/close path is covered.
-        let popup_open = state.popup.is_some();
-        if popup_open != self.fw.view().popup_open() {
-            self.fw.view().set_popup_open(popup_open);
-            if let Some(f) = self.on_event.as_deref() {
-                shell.publish(f(RibbonEvent::PopupVisibility { open: popup_open }));
-            }
+        sync_popup_visibility(self.fw, state, shell, self.on_event.as_deref());
+        if self.native_popups
+            && self.fw.view().native_popup().is_some()
+            && matches!(
+                event,
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::key::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                })
+            )
+        {
+            self.fw.view().close_native_popup();
+            sync_popup_visibility(self.fw, state, shell, self.on_event.as_deref());
+            shell.capture_event();
+            return;
         }
 
         // Unfocused window (ribbon.yaml `ignore_input_when_unfocused`):
@@ -235,7 +303,7 @@ where
             // an open popup fades out (theme.yaml `fade_ms`, 0 =
             // instant), then closes; overlay() renders the fade
             if state.popup.is_some() {
-                let fade = Duration::from_millis(u64::from(crate::theme::fade_ms()));
+                let fade = Duration::from_millis(self.fade_ms);
                 let start = state.popup_fade_start.get_or_insert_with(Instant::now);
                 if start.elapsed() >= fade {
                     close_all_popups(state);
@@ -270,6 +338,7 @@ where
         let fw = self.fw;
         let theme = &self.theme;
         let on_event = &self.on_event;
+        let native_popups = self.native_popups;
 
         // Minimized ribbon: tab tooltips don't exist — release the
         // hover-dwell arming (and a tooltip already showing) carried
@@ -324,7 +393,13 @@ where
                 );
             }
             // gallery preview (strip + dropdown popup)
-            update_gallery_preview(state, shell, on_event.as_deref());
+            let mut events = Vec::new();
+            if let Some(at) = update_gallery_preview(state, &mut events) {
+                shell.request_redraw_at(at);
+            }
+            for ev in events {
+                publish(shell, on_event.as_deref(), ev);
+            }
         };
         let press_at = |state: &mut State, position: Point, shell: &mut Shell<'_, Message>| {
             state.keytips = false;
@@ -382,7 +457,7 @@ where
                         if let Some(arm) = state.last_tab_click.take()
                             && arm.tab == *i
                             && arm.at.elapsed()
-                                <= Duration::from_millis(crate::theme::double_click_ms())
+                                <= Duration::from_millis(self.double_click_ms)
                         {
                             let view = fw.view();
                             if view.minimized() {
@@ -415,6 +490,7 @@ where
                                 // so this double-click's own trailing
                                 // release has no target and cannot
                                 // toggle back or re-arm the detector.
+                                let mut events = Vec::new();
                                 activate(
                                     fw,
                                     theme,
@@ -422,9 +498,11 @@ where
                                     &Target::Minimize,
                                     translate_rect(node.rect, origin),
                                     origin,
-                                    shell,
-                                    on_event.as_deref(),
+                                    &mut events,
                                 );
+                                for ev in events {
+                                    publish(shell, on_event.as_deref(), ev);
+                                }
                                 shell.capture_event();
                                 return;
                             }
@@ -494,16 +572,20 @@ where
                 && node.target.as_ref() == Some(t)
             {
                 let anchor = translate_rect(node.rect, origin);
-                activate(
-                    fw,
-                    theme,
-                    state,
-                    t,
-                    anchor,
-                    origin,
-                    shell,
-                    on_event.as_deref(),
-                );
+                let mut events = Vec::new();
+                activate(fw, theme, state, t, anchor, origin, &mut events);
+                for ev in events {
+                    publish(shell, on_event.as_deref(), ev);
+                }
+                if native_popups {
+                    handoff_native_popup(fw, state, anchor, origin);
+                    sync_popup_visibility(fw, state, shell, on_event.as_deref());
+                }
+                // Popup openings and view-state changes must be visible
+                // in the SAME event cycle: capturing the event drops the
+                // cached overlay, so revalidate the layout and redraw.
+                shell.invalidate_layout();
+                shell.request_redraw();
                 if let Target::Tab(i) = t {
                     // arm the double-click detector: the next press
                     // on this same tab within the double-click window
@@ -590,7 +672,23 @@ where
                     bounds,
                     shell,
                     self.on_event.as_deref(),
+                    self.native_popups,
                 )
+            }
+            iced::Event::Mouse(mouse::Event::CursorLeft) => {
+                // pointer left the window (including into an off-window
+                // native popup): drop the stale hover fill and tooltip
+                if state.hover.is_some()
+                    || state.hover_since.is_some()
+                    || state.tooltip.is_some()
+                {
+                    state.hover = None;
+                    state.hover_since = None;
+                    state.tooltip = None;
+                    state.tooltip_anchor = None;
+                    shell.invalidate_layout();
+                    shell.request_redraw();
+                }
             }
             // Redraw armed by the hover-dwell timer: show the tooltip
             // if the pointer has stayed put long enough (no CursorMoved
@@ -598,7 +696,13 @@ where
             iced::Event::Window(iced::window::Event::RedrawRequested(_)) => {
                 // gallery preview dwell: start the armed preview once
                 // the double-click window has elapsed
-                fire_gallery_preview(state, shell, self.on_event.as_deref());
+                let mut events = Vec::new();
+                if let Some(at) = fire_gallery_preview(state, &mut events) {
+                    shell.request_redraw_at(at);
+                }
+                for ev in events {
+                    publish(shell, self.on_event.as_deref(), ev);
+                }
                 let Some(since) = state.hover_since else { return };
                 if state.tooltip.is_some() || state.popup.is_some() || fw.view().minimized() {
                     return;
@@ -668,7 +772,7 @@ where
         // (theme.yaml `fade_ms`), update() closes it at the end.
         let mut alpha = 1.0_f32;
         if !self.responsive {
-            let fade = Duration::from_millis(u64::from(crate::theme::fade_ms()));
+            let fade = Duration::from_millis(self.fade_ms);
             alpha = match (state.popup_fade_start, state.popup.is_some()) {
                 (Some(start), true) if fade.as_millis() > 0 => {
                     1.0 - (start.elapsed().as_secs_f32() / fade.as_secs_f32()).min(1.0)
@@ -702,7 +806,7 @@ where
                 if let Some(w) = cache.borrow().get(&key) {
                     return *w;
                 }
-                let w = text_measure(*renderer_ref, s, size);
+                let w = text_measure(*renderer_ref, s, size, self.font);
                 cache.borrow_mut().insert(key, w);
                 w
             };
@@ -715,38 +819,9 @@ where
                     fonts: &self.fonts,
                     measure,
                 };
-                let scene = popup::popup_scene(&ctx, popup);
-                match (scene, &popup.parent) {
-                    // A dropdown opened from a panel popup (collapsed
-                    // group, minimized tab) is shown *together with* its
-                    // parent — the group stays visible behind the menu,
-                    // like the Windows ribbon.
-                    (Some(child), Some(parent)) => {
-                        // (no `?` here: this returns Vec, not Option)
-                        let mut merged = match popup::popup_scene(&ctx, parent) {
-                            Some(m) => m,
-                            None => {
-                                state.popup_drawing = false;
-                                close_all_popups(state);
-                                state.popup_bounds = None;
-                                return Vec::new();
-                            }
-                        };
-                        let mut size = merged.size;
-                        let dx = popup.origin.x - parent.origin.x;
-                        let dy = popup.origin.y - parent.origin.y;
-                        for mut node in child.nodes {
-                            node.rect.x += dx;
-                            node.rect.y += dy;
-                            merged.push(node);
-                        }
-                        size.width = size.width.max(dx + child.size.width);
-                        size.height = size.height.max(dy + child.size.height);
-                        merged.size = size;
-                        (merged, parent.origin)
-                    }
-                    (Some(scene), None) => (scene, popup.origin),
-                    (None, _) => {
+                match popup::session_scene(&ctx, popup) {
+                    Some(pair) => pair,
+                    None => {
                         state.popup_drawing = false;
                         close_all_popups(state);
                         state.popup_bounds = None;
@@ -764,6 +839,7 @@ where
                 popup::RibbonOverlay::<Message, Th, Renderer> {
                     fw: self.fw,
                     theme: &self.theme,
+                    font: self.font,
                     state,
                     scene,
                     tooltip: false,
@@ -790,7 +866,7 @@ where
                 if let Some(w) = cache.borrow().get(&key) {
                     return *w;
                 }
-                let w = text_measure(*renderer_ref, s, size);
+                let w = text_measure(*renderer_ref, s, size, self.font);
                 cache.borrow_mut().insert(key, w);
                 w
             };
@@ -807,7 +883,7 @@ where
             // top = bottom of the command pane, left = the related
             // button's left side
             let ribbon_bottom =
-                layout.position().y + crate::ribbon::widget::layout::ribbon_height(&self.fw.view());
+                layout.position().y + crate::widget::layout::ribbon_height(&self.fw.view());
             let tooltip_origin = Point::new(
                 state
                     .tooltip_anchor
@@ -819,6 +895,7 @@ where
                 popup::RibbonOverlay::<Message, Th, Renderer> {
                     fw: self.fw,
                     theme: &self.theme,
+                    font: self.font,
                     state,
                     scene,
                     tooltip: true,
@@ -845,6 +922,7 @@ pub(crate) fn text_measure<Renderer>(
     _renderer: &Renderer,
     content: &str,
     size: f32,
+    font: Font,
 ) -> f32
 where
     Renderer: text::Renderer,
@@ -855,7 +933,7 @@ where
         bounds: Size::new(f32::INFINITY, f32::INFINITY),
         size: size.into(),
         line_height: text::LineHeight::Absolute((size * 1.2).into()),
-        font: crate::fonts::primary(),
+        font,
         align_x: iced::alignment::Horizontal::Left.into(),
         align_y: iced::alignment::Vertical::Top,
         shaping: text::Shaping::Basic,
@@ -885,6 +963,41 @@ pub(crate) fn publish<Message>(
     if let Some(f) = mapper {
         shell.publish(f(ev));
     }
+}
+
+fn sync_popup_visibility<Message>(
+    fw: &RibbonFramework,
+    state: &State,
+    shell: &mut Shell<'_, Message>,
+    mapper: Option<&dyn Fn(RibbonEvent) -> Message>,
+) {
+    let view = fw.view();
+    let popup_open = state.popup.is_some() || view.native_popup().is_some();
+    if popup_open != view.popup_open() {
+        view.set_popup_open(popup_open);
+        publish(shell, mapper, RibbonEvent::PopupVisibility { open: popup_open });
+    }
+}
+
+/// Move a newly opened popup out of the widget tree and into the
+/// application's off-window host (native popup surface).
+fn handoff_native_popup(
+    fw: &RibbonFramework,
+    state: &mut State,
+    anchor: Rectangle,
+    widget_origin: Point,
+) {
+    let Some(popup) = state.popup.take() else { return };
+    if matches!(popup.kind, PopupKind::MinimizedTab(_) | PopupKind::ContextMenu { .. }) {
+        state.popup = Some(popup);
+        return;
+    }
+    fw.view().open_native_popup(crate::framework::NativePopupRequest {
+        popup,
+        anchor,
+        widget_origin,
+        ribbon_width: state.ribbon_width,
+    });
 }
 
 fn format_spinner(fw: &RibbonFramework, cmd: u32) -> String {
@@ -921,15 +1034,15 @@ fn gallery_hover(state: &State) -> Option<(u32, usize)> {
 
 /// Hover dwell before a preview starts: the double-click window
 /// (clicking through the gallery must not flash previews).
-fn preview_dwell() -> std::time::Duration {
-    std::time::Duration::from_millis(crate::theme::double_click_ms())
+fn preview_dwell(state: &State) -> std::time::Duration {
+    std::time::Duration::from_millis(state.double_click_ms)
 }
 
 /// A committed gallery click suppresses previewing for the
 /// double-click window; returns whether that window is still running.
 fn preview_cooldown_active(state: &mut State) -> bool {
     let Some(at) = state.preview_cooldown else { return false };
-    if at.elapsed() < preview_dwell() {
+    if at.elapsed() < preview_dwell(state) {
         true
     } else {
         state.preview_cooldown = None;
@@ -951,56 +1064,60 @@ fn preview_event(verb: ExecutionVerb, cmd: u32, index: usize) -> RibbonEvent {
 /// arms the preview; it starts only once the double-click window has
 /// elapsed ([`fire_gallery_preview`]). While a preview is live,
 /// moving to another item previews immediately and leaving cancels.
-pub(crate) fn update_gallery_preview<Message>(
+pub(crate) fn update_gallery_preview(
     state: &mut State,
-    shell: &mut Shell<'_, Message>,
-    mapper: Option<&dyn Fn(RibbonEvent) -> Message>,
-) {
+    events: &mut Vec<RibbonEvent>,
+) -> Option<Instant> {
     if preview_cooldown_active(state) {
         state.gallery_dwell_since = None;
-        return;
+        return None;
     }
     let hit = gallery_hover(state);
     if state.previewed.is_some() {
         if hit != state.previewed {
             if let Some((cmd, index)) = state.previewed.take() {
-                publish(shell, mapper, preview_event(ExecutionVerb::CancelPreview, cmd, index));
+                events.push(preview_event(ExecutionVerb::CancelPreview, cmd, index));
             }
             if let Some((cmd, index)) = hit {
                 state.previewed = Some((cmd, index));
-                publish(shell, mapper, preview_event(ExecutionVerb::Preview, cmd, index));
+                events.push(preview_event(ExecutionVerb::Preview, cmd, index));
             }
         }
-        return;
+        return None;
     }
     match hit {
         Some(_) => {
-            let since = state.gallery_dwell_since.get_or_insert_with(Instant::now);
-            shell.request_redraw_at(*since + preview_dwell());
+            let dwell = preview_dwell(state);
+            state
+                .gallery_dwell_since
+                .get_or_insert_with(Instant::now)
+                .checked_add(dwell)
         }
-        None => state.gallery_dwell_since = None,
+        None => {
+            state.gallery_dwell_since = None;
+            None
+        }
     }
 }
 
 /// Dwell expiry (RedrawRequested): start the armed preview.
-fn fire_gallery_preview<Message>(
+fn fire_gallery_preview(
     state: &mut State,
-    shell: &mut Shell<'_, Message>,
-    mapper: Option<&dyn Fn(RibbonEvent) -> Message>,
-) {
-    let Some(since) = state.gallery_dwell_since else { return };
-    if since.elapsed() < preview_dwell() {
-        shell.request_redraw_at(since + preview_dwell());
-        return;
+    events: &mut Vec<RibbonEvent>,
+) -> Option<Instant> {
+    let since = state.gallery_dwell_since?;
+    if since.elapsed() < preview_dwell(state) {
+        return since.checked_add(preview_dwell(state));
     }
     state.gallery_dwell_since = None;
     if preview_cooldown_active(state) || state.previewed.is_some() {
-        return;
+        return None;
     }
     if let Some((cmd, index)) = gallery_hover(state) {
         state.previewed = Some((cmd, index));
-        publish(shell, mapper, preview_event(ExecutionVerb::Preview, cmd, index));
+        events.push(preview_event(ExecutionVerb::Preview, cmd, index));
     }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1015,6 +1132,7 @@ fn handle_keyboard<Message>(
     _bounds: Rectangle,
     shell: &mut Shell<'_, Message>,
     mapper: Option<&dyn Fn(RibbonEvent) -> Message>,
+    native_popups: bool,
 ) {
     use keyboard::key::{Key, Named};
     // typing breaks a consecutive-same-tab pair
@@ -1140,10 +1258,17 @@ fn handle_keyboard<Message>(
                             let anchor = translate_rect(node.rect, origin);
                             let target = target.clone();
                             state.keytip_buffer.clear();
-                            activate(
-                                fw, theme, state, &target, anchor, origin,
-                                shell, mapper,
-                            );
+                            let mut events = Vec::new();
+                            activate(fw, theme, state, &target, anchor, origin, &mut events);
+                            for ev in events {
+                                publish(shell, mapper, ev);
+                            }
+                            if native_popups {
+                                handoff_native_popup(fw, state, anchor, origin);
+                                sync_popup_visibility(fw, state, shell, mapper);
+                            }
+                            shell.invalidate_layout();
+                            shell.request_redraw();
                             shell.capture_event();
                             return;
                         }
@@ -1164,10 +1289,17 @@ fn handle_keyboard<Message>(
                                 let anchor = translate_rect(node.rect, origin);
                                 let target = target.clone();
                                 state.keytip_buffer.clear();
-                                activate(
-                                    fw, theme, state, &target, anchor,
-                                    origin, shell, mapper,
-                                );
+                                let mut events = Vec::new();
+                                activate(fw, theme, state, &target, anchor, origin, &mut events);
+                                for ev in events {
+                                    publish(shell, mapper, ev);
+                                }
+                                if native_popups {
+                                    handoff_native_popup(fw, state, anchor, origin);
+                                    sync_popup_visibility(fw, state, shell, mapper);
+                                }
+                                shell.invalidate_layout();
+                                shell.request_redraw();
                             }
                         } else if !any_prefix {
                             state.keytip_buffer.clear();
@@ -1231,18 +1363,18 @@ fn drop_kind(fw: &RibbonFramework, cmd: u32) -> DropKind {
         for c in controls {
             match c {
                 ControlSpec::FontControl(b)
-                    if matches!(&b.command, Some(crate::ribbon::spec::CommandRef::Id(id)) if *id == cmd) =>
+                    if matches!(&b.command, Some(crate::spec::CommandRef::Id(id)) if *id == cmd) =>
                 {
                     return Some(DropKind::Font)
                 }
                 ControlSpec::InRibbonGallery(g)
                     if g.popup
-                        && matches!(&g.command, Some(crate::ribbon::spec::CommandRef::Id(id)) if *id == cmd) =>
+                        && matches!(&g.command, Some(crate::spec::CommandRef::Id(id)) if *id == cmd) =>
                 {
                     return Some(DropKind::Gallery)
                 }
                 ControlSpec::ColorPicker(c)
-                    if matches!(&c.command, Some(crate::ribbon::spec::CommandRef::Id(id)) if *id == cmd) =>
+                    if matches!(&c.command, Some(crate::spec::CommandRef::Id(id)) if *id == cmd) =>
                 {
                     return Some(DropKind::Color)
                 }
@@ -1272,18 +1404,14 @@ fn drop_kind(fw: &RibbonFramework, cmd: u32) -> DropKind {
 ///
 /// `anchor` is the target node's rectangle in window coordinates,
 /// `origin` the ribbon widget's top-left in window coordinates.
-// activation needs the framework, theme, widget state, hit target and
-// the shell/mapper sinks — a context struct would be re-borrowed fields
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn activate<Message>(
+pub(crate) fn activate(
     fw: &RibbonFramework,
     theme: &Theme,
     state: &mut State,
     target: &Target,
     anchor: Rectangle,
     origin: Point,
-    shell: &mut Shell<'_, Message>,
-    mapper: Option<&dyn Fn(RibbonEvent) -> Message>,
+    events: &mut Vec<RibbonEvent>,
 ) {
     let view = fw.view();
     let below = Point::new(anchor.x, anchor.y + anchor.height + 1.0);
@@ -1308,7 +1436,7 @@ pub(crate) fn activate<Message>(
             view.select_tab(*i);
             if let Ok(spec) = fw.spec() {
                 let id = spec.tabs.get(*i).map(|t| t.id.clone()).unwrap_or_default();
-                publish(shell, mapper, RibbonEvent::TabActivated { tab: id });
+                events.push(RibbonEvent::TabActivated { tab: id });
             }
             fw.view_log(EventType::TabActivated, EventLocation::Ribbon, 0);
             if view.minimized() {
@@ -1329,16 +1457,12 @@ pub(crate) fn activate<Message>(
             }
         }
         Qat(cmd) | Exec(cmd) | SplitMain(cmd) | Help(cmd) => {
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: None,
-                    value: None,
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: None,
+                value: None,
+            });
             close_all_popups(state);
         }
         Toggle(cmd) => {
@@ -1346,16 +1470,12 @@ pub(crate) fn activate<Message>(
                 .cached(*cmd, PropertyKey::BooleanValue)
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::BooleanValue),
-                    value: Some(PropValue::Bool(!cur)),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::BooleanValue),
+                value: Some(PropValue::Bool(!cur)),
+            });
             close_all_popups(state);
         }
         SplitDrop(cmd) | DropDown(cmd) => {
@@ -1385,44 +1505,32 @@ pub(crate) fn activate<Message>(
             }
         }
         MenuItem(cmd) => {
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: None,
-                    value: None,
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: None,
+                value: None,
+            });
             close_all_popups(state);
             fw.view_log(EventType::CommandExecuted, EventLocation::Ribbon, *cmd);
         }
         RecentItem(cmd, i) => {
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::SelectedItem),
-                    value: Some(PropValue::UInt(*i as u32)),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::SelectedItem),
+                value: Some(PropValue::UInt(*i as u32)),
+            });
             close_all_popups(state);
         }
         RecentPin(cmd, i) => {
             // the handler toggles the pin state of row `i`
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::Pinned),
-                    value: Some(PropValue::UInt(*i as u32)),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::Pinned),
+                value: Some(PropValue::UInt(*i as u32)),
+            });
         }
         ComboMain(cmd) => {
             let text = fw
@@ -1445,26 +1553,18 @@ pub(crate) fn activate<Message>(
                 .and_then(|v| v.as_collection().cloned())
                 .and_then(|c| c.lock().ok()?.label_of(*i))
                 .unwrap_or_default();
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::SelectedItem),
-                    value: Some(PropValue::UInt(*i as u32)),
-                },
-            );
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::StringValue),
-                    value: Some(PropValue::Str(label)),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::SelectedItem),
+                value: Some(PropValue::UInt(*i as u32)),
+            });
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::StringValue),
+                value: Some(PropValue::Str(label)),
+            });
             close_all_popups(state);
         }
         SpinnerUp(cmd) | SpinnerDown(cmd) => {
@@ -1486,16 +1586,12 @@ pub(crate) fn activate<Message>(
                 .and_then(|v| v.as_f64())
                 .unwrap_or(f64::MAX);
             let new = (value + sign * increment).clamp(min, max);
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::DecimalValue),
-                    value: Some(PropValue::Decimal(new)),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::DecimalValue),
+                value: Some(PropValue::Decimal(new)),
+            });
         }
         SpinnerText(cmd) => {
             let text = format_spinner(fw, *cmd);
@@ -1506,20 +1602,16 @@ pub(crate) fn activate<Message>(
             });
         }
         GalleryItem { cmd, index, popup } => {
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::SelectedItem),
-                    value: Some(PropValue::UInt(*index as u32)),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::SelectedItem),
+                value: Some(PropValue::UInt(*index as u32)),
+            });
             // a committed switch cancels a live preview and disables
             // previewing for the double-click window
             if let Some((c, i)) = state.previewed.take() {
-                publish(shell, mapper, preview_event(ExecutionVerb::CancelPreview, c, i));
+                events.push(preview_event(ExecutionVerb::CancelPreview, c, i));
             }
             state.gallery_dwell_since = None;
             state.preview_cooldown = Some(Instant::now());
@@ -1542,16 +1634,12 @@ pub(crate) fn activate<Message>(
                 .and_then(|v| v.as_font().cloned())
                 .unwrap_or_default();
             props.family = Some(family.clone());
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::FontProperties),
-                    value: Some(PropValue::Font(Box::new(props))),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::FontProperties),
+                value: Some(PropValue::Font(Box::new(props))),
+            });
         }
         FontSize(cmd, size) => {
             let mut props = fw
@@ -1559,16 +1647,12 @@ pub(crate) fn activate<Message>(
                 .and_then(|v| v.as_font().cloned())
                 .unwrap_or_default();
             props.size = size.parse().ok();
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::FontProperties),
-                    value: Some(PropValue::Font(Box::new(props))),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::FontProperties),
+                value: Some(PropValue::Font(Box::new(props))),
+            });
         }
         FontToggle(cmd, which) => {
             let mut props = fw
@@ -1576,51 +1660,39 @@ pub(crate) fn activate<Message>(
                 .and_then(|v| v.as_font().cloned())
                 .unwrap_or_default();
             props.toggle(*which);
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::FontProperties),
-                    value: Some(PropValue::Font(Box::new(props))),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::FontProperties),
+                value: Some(PropValue::Font(Box::new(props))),
+            });
         }
         FontGrow(cmd) | FontShrink(cmd) => {
             let grow = matches!(target, FontGrow(_));
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::FontPropertiesDeltaSize),
-                    value: Some(PropValue::UInt(
-                        if grow {
-                            crate::ribbon::enums::FontDeltaSize::Grow as u32
-                        } else {
-                            crate::ribbon::enums::FontDeltaSize::Shrink as u32
-                        },
-                    )),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::FontPropertiesDeltaSize),
+                value: Some(PropValue::UInt(
+                    if grow {
+                        crate::enums::FontDeltaSize::Grow as u32
+                    } else {
+                        crate::enums::FontDeltaSize::Shrink as u32
+                    },
+                )),
+            });
         }
         ColorMain(cmd) => {
             let color = fw
                 .cached(*cmd, PropertyKey::Color)
                 .and_then(|v| v.as_color())
                 .unwrap_or(0xC00000);
-            publish(
-                shell,
-                mapper,
-                RibbonEvent::Execute {
-                    command: *cmd,
-                    verb: ExecutionVerb::Execute,
-                    key: Some(PropertyKey::Color),
-                    value: Some(PropValue::UInt(color)),
-                },
-            );
+            events.push(RibbonEvent::Execute {
+                command: *cmd,
+                verb: ExecutionVerb::Execute,
+                key: Some(PropertyKey::Color),
+                value: Some(PropValue::UInt(color)),
+            });
             close_all_popups(state);
         }
         ColorDrop(cmd) => {
@@ -1629,44 +1701,32 @@ pub(crate) fn activate<Message>(
         ColorSwatch { cmd, sel } => {
             match sel {
                 SwatchSel::Automatic => {
-                    publish(
-                        shell,
-                        mapper,
-                        RibbonEvent::Execute {
-                            command: *cmd,
-                            verb: ExecutionVerb::Execute,
-                            key: Some(PropertyKey::ColorType),
-                            value: Some(PropValue::UInt(
-                                crate::ribbon::enums::SwatchColorType::Automatic as u32,
-                            )),
-                        },
-                    );
+                    events.push(RibbonEvent::Execute {
+                        command: *cmd,
+                        verb: ExecutionVerb::Execute,
+                        key: Some(PropertyKey::ColorType),
+                        value: Some(PropValue::UInt(
+                            crate::enums::SwatchColorType::Automatic as u32,
+                        )),
+                    });
                 }
                 SwatchSel::NoColor => {
-                    publish(
-                        shell,
-                        mapper,
-                        RibbonEvent::Execute {
-                            command: *cmd,
-                            verb: ExecutionVerb::Execute,
-                            key: Some(PropertyKey::ColorType),
-                            value: Some(PropValue::UInt(
-                                crate::ribbon::enums::SwatchColorType::NoColor as u32,
-                            )),
-                        },
-                    );
+                    events.push(RibbonEvent::Execute {
+                        command: *cmd,
+                        verb: ExecutionVerb::Execute,
+                        key: Some(PropertyKey::ColorType),
+                        value: Some(PropValue::UInt(
+                            crate::enums::SwatchColorType::NoColor as u32,
+                        )),
+                    });
                 }
                 SwatchSel::MoreColors => {
-                    publish(
-                        shell,
-                        mapper,
-                        RibbonEvent::Execute {
-                            command: *cmd,
-                            verb: ExecutionVerb::Execute,
-                            key: None,
-                            value: None,
-                        },
-                    );
+                    events.push(RibbonEvent::Execute {
+                        command: *cmd,
+                        verb: ExecutionVerb::Execute,
+                        key: None,
+                        value: None,
+                    });
                 }
                 other => {
                     let rgb = resolve_swatch(fw, *cmd, state, other);
@@ -1679,16 +1739,12 @@ pub(crate) fn activate<Message>(
                         let recents = state.color_recent.entry(*cmd).or_default();
                         recents.insert(0, rgb);
                         recents.truncate(10);
-                        publish(
-                            shell,
-                            mapper,
-                            RibbonEvent::Execute {
-                                command: *cmd,
-                                verb: ExecutionVerb::Execute,
-                                key: Some(PropertyKey::Color),
-                                value: Some(PropValue::UInt(rgb)),
-                            },
-                        );
+                        events.push(RibbonEvent::Execute {
+                            command: *cmd,
+                            verb: ExecutionVerb::Execute,
+                            key: Some(PropertyKey::Color),
+                            value: Some(PropValue::UInt(rgb)),
+                        });
                     }
                 }
             }
@@ -1731,13 +1787,13 @@ pub(crate) fn activate<Message>(
                 qat.push(*cmd);
             }
             view.set_qat_commands(qat.clone());
-            publish(shell, mapper, RibbonEvent::QatChanged { commands: qat });
+            events.push(RibbonEvent::QatChanged { commands: qat });
         }
         QatDockToggle => {
-            let dock = if view.qat_dock() == crate::ribbon::enums::ControlDock::Top {
-                crate::ribbon::enums::ControlDock::Bottom
+            let dock = if view.qat_dock() == crate::enums::ControlDock::Top {
+                crate::enums::ControlDock::Bottom
             } else {
-                crate::ribbon::enums::ControlDock::Top
+                crate::enums::ControlDock::Top
             };
             view.set_qat_dock(dock);
             close_all_popups(state);
@@ -1746,7 +1802,7 @@ pub(crate) fn activate<Message>(
             let minimized = !view.minimized();
             view.set_minimized(minimized);
             close_all_popups(state);
-            publish(shell, mapper, RibbonEvent::MinimizedChanged { minimized });
+            events.push(RibbonEvent::MinimizedChanged { minimized });
             fw.view_log(
                 if minimized {
                     EventType::RibbonMinimized
@@ -1758,12 +1814,6 @@ pub(crate) fn activate<Message>(
             );
         }
     }
-    // Popup openings and view-state changes (minimize, QAT dock) must be
-    // visible in the SAME event cycle: capturing the event drops the
-    // cached overlay, so revalidate the layout to rebuild it now, and ask
-    // for a frame — nothing else schedules one after a captured click.
-    shell.invalidate_layout();
-    shell.request_redraw();
     let _ = theme;
 }
 
@@ -1779,14 +1829,14 @@ fn resolve_swatch(
             PropValue::ColorList(c) => Some(c),
             _ => None,
         })
-        .unwrap_or_else(|| crate::ribbon::theme::THEME_COLORS.to_vec());
+        .unwrap_or_else(|| crate::theme::THEME_COLORS.to_vec());
     let standard_colors = fw
         .cached(cmd, PropertyKey::StandardColors)
         .and_then(|v| match v {
             PropValue::ColorList(c) => Some(c),
             _ => None,
         })
-        .unwrap_or_else(|| crate::ribbon::theme::STANDARD_COLORS.to_vec());
+        .unwrap_or_else(|| crate::theme::STANDARD_COLORS.to_vec());
     match sel {
         SwatchSel::Theme(i) => theme_colors.get(*i).copied(),
         SwatchSel::Standard(i) => standard_colors.get(*i).copied(),
@@ -1808,6 +1858,7 @@ pub fn draw_scene<Renderer>(
     origin: Point,
     viewport: &Rectangle,
     theme: &Theme,
+    font: Font,
     alpha: f32,
 ) where
     Renderer: iced::advanced::Renderer
@@ -1874,7 +1925,6 @@ pub fn draw_scene<Renderer>(
                     if content.is_empty() {
                         continue;
                     }
-                    let font = crate::fonts::primary();
                     // never let a label spill outside its box
                     let clip = rect.expand(2.0).intersection(viewport).unwrap_or(rect);
                     // iced's cached-text pipeline treats `position` as the
@@ -1943,7 +1993,7 @@ pub fn draw_scene<Renderer>(
                         image.handle(rect.height as u32)
                     };
                     match handle {
-                        crate::ribbon::image::IconHandle::Svg(handle) => {
+                        crate::image::IconHandle::Svg(handle) => {
                             renderer.draw_svg(
                                 svg::Svg {
                                     handle,
@@ -1955,7 +2005,7 @@ pub fn draw_scene<Renderer>(
                                 clip,
                             );
                         }
-                        crate::ribbon::image::IconHandle::Raster(handle) => {
+                        crate::image::IconHandle::Raster(handle) => {
                             // Image: pub fields now (no builder methods)
                             let mut image = iced::advanced::image::Image::new(handle);
                             image.opacity = opacity;
@@ -1976,7 +2026,7 @@ pub fn draw_scene<Renderer>(
                         renderer::Quad {
                             bounds: badge,
                             border: iced::Border {
-                                color: crate::ribbon::theme::shade(theme.keytip_bg, 0.7),
+                                color: crate::theme::shade(theme.keytip_bg, 0.7),
                                 width: theme.border_scale,
                                 radius: theme.button_radius.into(),
                             },
@@ -1991,7 +2041,7 @@ pub fn draw_scene<Renderer>(
                             bounds: badge.size(),
                             size: 9.0.into(),
                             line_height: text::LineHeight::Absolute(11.0.into()),
-                            font: crate::fonts::primary(),
+                            font,
                             align_x: iced::alignment::Horizontal::Center.into(),
                             align_y: iced::alignment::Vertical::Center,
                             shaping: text::Shaping::Basic,

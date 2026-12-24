@@ -21,15 +21,9 @@ open:
   handlers: {}                # ".png": [gwenview]  /  ".txt": [kwrite]
 
 # Windows-style menu metrics
+# Context menus share the ribbon popup layout (iced-ribbon `Metrics` /
+# `MenuTheme`). Only hosting mode is configurable here.
 layout:
-  min_width: 220.0
-  item_height: 24.0
-  gutter: 28.0                # left icon gutter width
-  icon_size: 16.0
-  separator_height: 9.0
-  pad_h: 6.0                  # right padding after the shortcut column
-  font_size: 12.0           # system UI font, 9 pt — same base size as the folder view
-  corner_radius: 0.0
   # render the menu as an independent overlay layer instead of in-window
   # (experimental; may not appear until the next input event)
   popup: false
@@ -38,21 +32,21 @@ layout:
 # may override them. Only commands listed here (or items with a `run:`
 # argv) are valid; anything else is dropped with a warning.
 commands:
-  open:            { label: Open }
-  cut:             { label: Cut, shortcut: Ctrl+X }
-  copy:            { label: Copy, shortcut: Ctrl+C }
-  paste:           { label: Paste, shortcut: Ctrl+V }
-  delete:          { label: Delete, shortcut: Del }
-  rename:          { label: Rename, shortcut: F2 }
-  properties:      { label: Properties }
+  open:            { label: Open, icon: open }
+  cut:             { label: Cut, shortcut: Ctrl+X, icon: cut }
+  copy:            { label: Copy, shortcut: Ctrl+C, icon: copy }
+  paste:           { label: Paste, shortcut: Ctrl+V, icon: paste }
+  delete:          { label: Delete, shortcut: Del, icon: delete }
+  rename:          { label: Rename, shortcut: F2, icon: rename }
+  properties:      { label: Properties, icon: properties }
   open_with:       { label: Open with... }
-  print:           { label: Print }
-  preview:         { label: Preview }
-  new_folder:      { label: New folder }
-  select_all:      { label: Select all, shortcut: Ctrl+A }
+  print:           { label: Print, icon: print }
+  preview:         { label: Preview, icon: preview_pane }
+  new_folder:      { label: New folder, icon: new_folder }
+  select_all:      { label: Select all, shortcut: Ctrl+A, icon: select_all }
   refresh:         { label: Refresh, shortcut: F5, icon: refresh }
   open_new_window: { label: Open in new window }
-  extract_here:    { label: Extract here }
+  extract_here:    { label: Extract here, icon: extract }
   delete_permanent: { label: Delete permanently, shortcut: Shift+Del }
   copy_path:       { label: Copy as path, shortcut: Ctrl+Shift+C }
   open_terminal:   { label: Open in Terminal }

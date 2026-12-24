@@ -11,12 +11,12 @@
 //!   glossy orb, light-blue hover borders, yellow checked state.
 //!
 //! `UI_PKEY_GlobalBackgroundColor` / `GlobalHighlightColor` /
-//! `GlobalTextColor` (HSB, see [`crate::ribbon::ui_hsb`]) override either theme at
+//! `GlobalTextColor` (HSB, see [`crate::ui_hsb`]) override either theme at
 //! runtime, mirroring `IUIFramework::SetUICommandProperty` on command 0.
 
 use iced::Color;
 
-use crate::ribbon::enums::ui_hsb;
+use crate::enums::ui_hsb;
 
 /// Convert a packed `UI_HSBCOLOR` (hue|sat<<8|bri<<16) to RGB [`Color`].
 pub fn hsb_to_rgb(hsb: u32) -> Color {

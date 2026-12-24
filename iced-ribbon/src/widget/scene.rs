@@ -5,7 +5,7 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::{Color, Rectangle};
 
-use crate::ribbon::image::UiImage;
+use crate::image::UiImage;
 
 use super::Target;
 

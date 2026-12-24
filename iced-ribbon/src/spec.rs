@@ -59,9 +59,9 @@
 
 use serde::Deserialize;
 
-use crate::ribbon::enums::{CommandType, ControlDock, SwatchColorMode};
-use crate::ribbon::image::UiImage;
-use crate::ribbon::prop::{PropertyKey, PropValue};
+use crate::enums::{CommandType, ControlDock, SwatchColorMode};
+use crate::image::UiImage;
+use crate::prop::{PropertyKey, PropValue};
 
 type CommandList = Vec<(u32, CommandType, Vec<(PropertyKey, PropValue)>)>;
 type SeenMap = std::collections::HashMap<u32, CommandType>;
@@ -932,7 +932,7 @@ fn collect_control(
 
 impl RibbonSpec {
     /// Parse a YAML document (used by
-    /// [`crate::ribbon::RibbonFramework::load_ui`]).
+    /// [`crate::RibbonFramework::load_ui`]).
     pub fn from_yaml(yaml: &str) -> std::result::Result<Self, String> {
         parse(yaml)
     }

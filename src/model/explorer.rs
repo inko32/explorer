@@ -321,6 +321,9 @@ pub struct Explorer {
     /// True while `self.menu` is hosted by the off-window Wayland popup
     /// (xdg_popup) instead of the in-window overlay.
     pub menu_popup: bool,
+    /// Off-window native popup session for the ribbon (collapsed group,
+    /// overflow, dropdowns); `Some` only while hosted by the side channel.
+    pub ribbon_popup: Option<iced_ribbon::widget::popup::PopupSession>,
     /// Alt held (Alt-drop = create a link).
     pub(crate) alt_held: bool,
 }
@@ -379,6 +382,7 @@ impl Explorer {
             wl_icon_key: None,
             dnd_wl_drag: false,
             menu_popup: false,
+            ribbon_popup: None,
             dark: false,
             // the ribbon.yaml `disabled_style` setting is read once the
             // ribbon framework exists (just below the Self literal)
@@ -1172,47 +1176,55 @@ impl Explorer {
                         if std::env::var_os("EXPLORER_DEBUG").is_some() {
                             eprintln!("[popup] motion {x:.0} {y:.0}");
                         }
-                        if self.menu_popup
-                            && let Some(open) = &mut self.menu
-                        {
-                            let hit =
-                                crate::menu::hover_at(&open.entries, y, &self.menu_cfg.layout);
-                            if hit != open.hover {
-                                open.hover = hit;
-                                self.repaint_menu_popup();
+                        if self.menu_popup {
+                            if let Some(open) = &mut self.menu {
+                                let hit = crate::menu::hover_at(&open.entries, y);
+                                if hit != open.hover {
+                                    open.hover = hit;
+                                    self.repaint_menu_popup();
+                                }
                             }
+                        } else {
+                            self.ribbon_popup_motion(iced::Point::new(x, y));
                         }
                     }
                     E::PopupPress { x, y } => {
                         if std::env::var_os("EXPLORER_DEBUG").is_some() {
                             eprintln!("[popup] press {x:.0} {y:.0}");
                         }
-                        if self.menu_popup
-                            && let Some(open) = &self.menu
-                        {
-                            let hit =
-                                crate::menu::hover_at(&open.entries, y, &self.menu_cfg.layout);
-                            let enabled = hit.is_some_and(|i| {
-                                matches!(
-                                    open.entries.get(i),
-                                    Some(crate::menu::Entry::Item(it)) if it.enabled
-                                )
-                            });
-                            if enabled
-                                && let Some(i) = hit
-                            {
-                                // dispatch FIRST — it takes the menu
-                                // (and closes the popup at its top);
-                                // closing here would leave dispatch with
-                                // self.menu == None
-                                return self.menu_dispatch(i);
+                        if self.menu_popup {
+                            if let Some(open) = &self.menu {
+                                let hit = crate::menu::hover_at(&open.entries, y);
+                                let enabled = hit.is_some_and(|i| {
+                                    matches!(
+                                        open.entries.get(i),
+                                        Some(crate::menu::Entry::Item(it)) if it.enabled
+                                    )
+                                });
+                                if enabled
+                                    && let Some(i) = hit
+                                {
+                                    // dispatch FIRST — it takes the menu
+                                    // (and closes the popup at its top);
+                                    // closing here would leave dispatch with
+                                    // self.menu == None
+                                    return self.menu_dispatch(i);
+                                }
                             }
+                        } else {
+                            return self.ribbon_popup_press(iced::Point::new(x, y));
                         }
                     }
-                    E::PopupDone => self.menu_close(),
+                    E::PopupDone => {
+                        self.menu_close();
+                        self.close_ribbon_popup(false);
+                    }
                     E::PopupKey { keysym } => {
                         const ESCAPE: u32 = 0xff1b;
                         if keysym == ESCAPE {
+                            if self.ribbon_popup.is_some() {
+                                return self.ribbon_popup_escape();
+                            }
                             self.menu_close();
                         }
                     }
@@ -1750,7 +1762,7 @@ impl Explorer {
             }
             Message::StartResize(dir) => {
                 if let Some(id) = self.window {
-                    return dir.task(id);
+                    return iced::window::drag_resize(id, dir.direction());
                 }
                 iced::Task::none()
             }
@@ -2228,6 +2240,9 @@ impl Explorer {
                         // window focus loss dismisses an open popup
                         // menu just like an off-menu click (the shield
                         // only reacts to pointer events)
+                        if self.ribbon_popup.is_some() {
+                            self.close_ribbon_popup(true);
+                        }
                         if self.menu.is_some() {
                             return self.update(Message::CloseMenu);
                         }

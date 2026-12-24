@@ -1,11 +1,8 @@
 //! Ribbon images (`IUIImage`).
 //!
-//! Named icons resolve through the **explorer icon registry** (`src/icon.rs`:
-//! Win8 PNG assets + colorful skin-aware SVG templates — the same icons
-//! the rest of the app uses), falling back to the ribbon's own chrome
-//! glyphs (`src/ribbon/icons.rs`: keytip chevron, blank placeholder)
-//! for names the registry intentionally does not know. Inline SVG data
-//! and `file:` references work as before.
+//! Named icons resolve through an application-provided resolver, then fall
+//! back to the ribbon's own chrome glyphs (keytip chevron, blank placeholder).
+//! Inline SVG data and `file:` references need no application resolver.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -15,7 +12,7 @@ use iced::widget::svg::Handle as SvgHandle;
 /// `IUIImage`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiImage {
-    /// A builtin icon (explorer registry, then [`crate::ribbon::icons`]).
+    /// A builtin icon (explorer registry, then [`crate::icons`]).
     Icon(&'static str),
     /// Same, looked up by dynamic name.
     Named(String),
@@ -36,8 +33,27 @@ pub enum IconHandle {
 /// publishes the dark flag here so the generators pick the right palette.
 static DARK: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn set_dark(dark: bool) {
+/// Resolve an application-owned named icon. The boolean is the dark-mode flag
+/// supplied by [`set_dark`]. Return `None` to use the ribbon's built-in glyphs.
+pub type ImageResolver = fn(&str, u32, bool) -> Option<IconHandle>;
+
+static RESOLVER: OnceLock<ImageResolver> = OnceLock::new();
+
+/// Install the process-wide application icon resolver.
+///
+/// A function pointer keeps this independent of application types. Installing
+/// a second resolver is intentionally a no-op, like the application's other
+/// process-wide icon configuration.
+pub fn set_resolver(resolver: ImageResolver) {
+    let _ = RESOLVER.set(resolver);
+}
+
+pub fn set_dark(dark: bool) {
     DARK.store(dark, Ordering::Relaxed);
+}
+
+fn resolve_named(name: &str, size: u32) -> Option<IconHandle> {
+    RESOLVER.get().and_then(|resolve| resolve(name, size, DARK.load(Ordering::Relaxed)))
 }
 
 /// Grayscale variant cache (`handle_gray`): SVG source strings and the
@@ -46,14 +62,6 @@ fn gray_cache() -> &'static Mutex<std::collections::HashMap<String, IconHandle>>
     static CACHE: OnceLock<Mutex<std::collections::HashMap<String, IconHandle>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-fn skin() -> crate::ui_common::skin::Skin {
-    if DARK.load(Ordering::Relaxed) {
-        crate::ui_common::skin::dark()
-    } else {
-        crate::ui_common::skin::light()
-    }
 }
 
 fn svg_cache() -> &'static Mutex<std::collections::HashMap<String, SvgHandle>> {
@@ -104,8 +112,8 @@ impl UiImage {
             })
         }
         fn named_gray(name: &str, size: u32) -> IconHandle {
-            match crate::icon::handle(name, size, &skin()) {
-                Some(crate::icon::IconHandle::Svg(h)) => match h.data() {
+            match resolve_named(name, size) {
+                Some(IconHandle::Svg(h)) => match h.data() {
                     iced::advanced::svg::Data::Bytes(b) => {
                         wrap_svg(b).unwrap_or(IconHandle::Svg(h))
                     }
@@ -116,7 +124,7 @@ impl UiImage {
                             .unwrap_or(IconHandle::Svg(h))
                     }
                 },
-                Some(crate::icon::IconHandle::Png(h)) => {
+                Some(IconHandle::Raster(h)) => {
                     gray_png(&h).unwrap_or(IconHandle::Raster(h))
                 }
                 None => named(name, size),
@@ -243,13 +251,10 @@ fn fnv(s: &str) -> u64 {
 }
 
 fn named(name: &str, size: u32) -> IconHandle {
-    // 1. explorer icon registry (same icons as the rest of the app)
-    match crate::icon::handle(name, size, &skin()) {
-        Some(crate::icon::IconHandle::Png(h)) => return IconHandle::Raster(h),
-        Some(crate::icon::IconHandle::Svg(h)) => return IconHandle::Svg(h),
-        None => {}
+    if let Some(handle) = resolve_named(name, size) {
+        return handle;
     }
-    // 2. the ribbon's builtin glyph set (orb, chevrons, ...)
+    // The ribbon's builtin glyph set (orb, chevrons, ...)
     if let Some(h) = ribbon_builtin(name) {
         return IconHandle::Svg(h);
     }
@@ -261,7 +266,7 @@ fn ribbon_builtin(name: &str) -> Option<SvgHandle> {
     if let Some(handle) = cache.get(name) {
         return Some(handle.clone());
     }
-    let data = crate::ribbon::icons::get(name)?;
+    let data = crate::icons::get(name)?;
     let handle = SvgHandle::from_memory(data.as_bytes().to_vec());
     cache.insert(name.to_string(), handle.clone());
     Some(handle)

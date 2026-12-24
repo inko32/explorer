@@ -33,7 +33,13 @@ pub struct Handle;
 impl Handle {
     pub fn update_visual(&self, _visual: DragVisual) {}
 
-    pub fn open_popup(&self, _painted: f32, _system: f32, _visual: DragVisual) {}
+    pub fn open_popup(
+        &self,
+        _painted: f32,
+        _system: f32,
+        _anchor: crate::popup_wayland::PopupAnchor,
+        _visual: DragVisual,
+    ) {
 
     pub fn update_popup(&self, _visual: DragVisual) {}
 

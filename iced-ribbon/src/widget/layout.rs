@@ -5,17 +5,17 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::{Color, Point, Rectangle, Size};
 
-use crate::ribbon::enums::{ControlDock, SwatchColorMode};
-use crate::ribbon::framework::{
+use crate::enums::{ControlDock, SwatchColorMode};
+use crate::framework::{
     RibbonFramework, RibbonView, QAT_ROW_HEIGHT, RIBBON_BODY_HEIGHT,
     TAB_STRIP_HEIGHT,
 };
-use crate::ribbon::prop::{FontToggle, PropertyKey, PropValue};
-use crate::ribbon::spec::{
+use crate::prop::{FontToggle, PropertyKey, PropValue};
+use crate::spec::{
     ButtonSpec, CommandRef, ControlSpec, CtrlSize, GallerySpec, GroupScale,
     GroupSpec, RibbonSpec, ScalingSpec, SizeRule, TabSpec,
 };
-use crate::ribbon::theme::{ContextualColor, Theme};
+use crate::theme::{ContextualColor, Theme};
 
 use super::scene::{Cmd, Fill, Node, Scene};
 use super::state::{EditState, Popup, PopupKind};
@@ -94,8 +94,8 @@ pub struct Ctx<'a> {
     pub fw: &'a RibbonFramework,
     pub theme: &'a Theme,
     pub state: &'a super::State,
-    /// Font sizes (assets/fonts.yaml).
-    pub fonts: &'a crate::fonts::FontSizes,
+    /// Font sizes supplied by the application.
+    pub fonts: &'a super::FontSizes,
     /// Accurate text measurement (paragraph shaping), keyed by the widget.
     pub measure: &'a dyn Fn(&str, f32) -> f32,
 }
@@ -154,7 +154,7 @@ impl<'a> Ctx<'a> {
             .unwrap_or(false)
     }
 
-    pub fn large_image(&self, cmd: u32) -> Option<crate::ribbon::image::UiImage> {
+    pub fn large_image(&self, cmd: u32) -> Option<crate::image::UiImage> {
         self.value(cmd, PropertyKey::LargeImage)
             .and_then(|v| match v {
                 PropValue::Image(i) => Some(i),
@@ -162,7 +162,7 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    pub fn small_image(&self, cmd: u32) -> Option<crate::ribbon::image::UiImage> {
+    pub fn small_image(&self, cmd: u32) -> Option<crate::image::UiImage> {
         self.value(cmd, PropertyKey::SmallImage)
             .and_then(|v| match v {
                 PropValue::Image(i) => Some(i),
@@ -185,6 +185,19 @@ impl<'a> Ctx<'a> {
     /// Is a dropdown popup currently open for `cmd`? A button whose
     /// menu is showing stays in the pressed color until it closes.
     pub fn popup_open_for(&self, cmd: u32) -> bool {
+        if matches!(
+            self.view().native_popup(),
+            Some(
+                PopupKind::Menu { cmd: c, .. }
+                | PopupKind::Combo { cmd: c }
+                | PopupKind::Gallery { cmd: c }
+                | PopupKind::Color { cmd: c }
+                | PopupKind::Font { cmd: c }
+                | PopupKind::ContextMenu { cmd: c, .. }
+            ) if c == cmd
+        ) {
+            return true;
+        }
         match self.state.popup.as_ref().map(|p| &p.kind) {
             Some(
                 PopupKind::Menu { cmd: c, .. }
@@ -270,7 +283,7 @@ fn text_bold(
 fn svg_node(
     scene: &mut Scene,
     rect: Rectangle,
-    image: crate::ribbon::image::UiImage,
+    image: crate::image::UiImage,
     opacity: f32,
 ) {
     scene.push(Node::new(
@@ -298,7 +311,7 @@ pub fn chevron(scene: &mut Scene, rect: Rectangle, up: bool, color: Color) {
     scene.push(Node::new(
         rect,
         Cmd::Svg {
-            image: crate::ribbon::image::UiImage::Svg(path.replace("COLOR", &hex)),
+            image: crate::image::UiImage::Svg(path.replace("COLOR", &hex)),
             tint: None,
             opacity: 1.0,
         },
@@ -408,7 +421,7 @@ pub fn visible_tabs(ctx: &Ctx) -> Vec<usize> {
             }
             if let Some(cmd) = tab_context_command(t) {
                 return ctx.fw.context_availability(cmd)
-                    != crate::ribbon::enums::ContextAvailability::NotAvailable;
+                    != crate::enums::ContextAvailability::NotAvailable;
             }
             true
         })
@@ -419,7 +432,7 @@ pub fn visible_tabs(ctx: &Ctx) -> Vec<usize> {
 /// The context command of a tab (spec stores it unresolved-friendly).
 fn tab_context_command(tab: &TabSpec) -> Option<u32> {
     tab.context_command.as_ref().and_then(|c| match c {
-        crate::ribbon::spec::CommandRef::Id(id) => Some(*id),
+        crate::spec::CommandRef::Id(id) => Some(*id),
         _ => None,
     })
 }
@@ -592,7 +605,7 @@ fn tab_strip(
             ctx_lines.push((x, x + w, ccol.accent()));
         }
 
-        let filled = ctx.theme.tab_style == crate::ribbon::theme::TabStyle::Filled;
+        let filled = ctx.theme.tab_style == crate::theme::TabStyle::Filled;
         let fill = if is_active {
             // Filled (win7/8): the tab carries the command-pane color so
             // it connects to the pane; Underline (win10): strip color.
@@ -628,12 +641,12 @@ fn tab_strip(
             scene,
             Rectangle::new(Point::new(x, strip_y), Size::new(w, STRIP_H)),
             label,
-            ctx.fonts.ribbon.tab,
+            ctx.fonts.tab,
             text_color,
             Horizontal::Center,
             Vertical::Center,
         );
-        if is_active && ctx.theme.tab_style == crate::ribbon::theme::TabStyle::Underline
+        if is_active && ctx.theme.tab_style == crate::theme::TabStyle::Underline
         {
             // Windows 10: activity is an accent (or contextual-color)
             // underline, not a filled tab.
@@ -667,7 +680,7 @@ fn tab_strip(
         // contextual set tracking (underline themes draw the set bar +
         // name; Filled themes show contextual chrome on the tab itself
         // and in the window title bar)
-        let track_set = ctx.theme.tab_style != crate::ribbon::theme::TabStyle::Filled;
+        let track_set = ctx.theme.tab_style != crate::theme::TabStyle::Filled;
         let set_name = if track_set { tab.contextual.as_ref() } else { None };
         match (set_name, &mut contextual_run) {
             (Some(name), run @ None) => {
@@ -726,7 +739,7 @@ fn tab_strip(
     // to the physical pixel grid (`ps`) — without the snap a 1px line
     // at a fractional position smears across two pixel rows and reads
     // as "scaled". Only the lengths follow the scaled tab geometry.
-    if ctx.theme.tab_style == crate::ribbon::theme::TabStyle::Filled {
+    if ctx.theme.tab_style == crate::theme::TabStyle::Filled {
         let w1 = lw(ctx, 1.0);
         // logical -> physical pixel grid (crisp hairlines at any DPI)
         let ps = |v: f32| {
@@ -809,7 +822,7 @@ fn tab_strip(
         scene,
         file_rect,
         Fill::Color(if hover {
-            crate::ribbon::theme::tint(ctx.theme.orb.0, 0.12)
+            crate::theme::tint(ctx.theme.orb.0, 0.12)
         } else {
             ctx.theme.orb.0
         }),
@@ -820,7 +833,7 @@ fn tab_strip(
         scene,
         file_rect,
         file_label,
-        ctx.fonts.ribbon.tab,
+        ctx.fonts.tab,
         Color::WHITE,
         Horizontal::Center,
         Vertical::Center,
@@ -920,7 +933,7 @@ fn finish_contextual(
             None,
             0.0,
         );
-        let label_w = ctx.text_w(&name, ctx.fonts.ribbon.keytip) + 6.0;
+        let label_w = ctx.text_w(&name, ctx.fonts.keytip) + 6.0;
         text(
             scene,
             Rectangle::new(
@@ -928,7 +941,7 @@ fn finish_contextual(
                 Size::new(label_w, 11.0),
             ),
             name,
-            ctx.fonts.ribbon.keytip,
+            ctx.fonts.keytip,
             color.accent(),
             Horizontal::Left,
             Vertical::Center,
@@ -945,7 +958,7 @@ fn orb_tip(ctx: &Ctx) -> u32 {
         .as_ref()
         .and_then(|m| m.command.as_ref())
         .and_then(|c| match c {
-            crate::ribbon::spec::CommandRef::Id(id) => Some(*id),
+            crate::spec::CommandRef::Id(id) => Some(*id),
             _ => None,
         })
         .unwrap_or(0)
@@ -953,7 +966,7 @@ fn orb_tip(ctx: &Ctx) -> u32 {
 
 fn help_command(ctx: &Ctx) -> Option<u32> {
     ctx.spec().help_button.as_ref().and_then(|c| match c {
-        crate::ribbon::spec::CommandRef::Id(id) => Some(*id),
+        crate::spec::CommandRef::Id(id) => Some(*id),
         _ => None,
     })
 }
@@ -1203,10 +1216,10 @@ fn scale_ladder(group: &GroupSpec, policy: Option<&ScalingSpec>) -> Vec<GroupSca
 /// button (wrapped label + padding).
 fn popup_group_width(ctx: &Ctx, group: &GroupSpec) -> f32 {
     let label = group.label.clone().unwrap_or_else(|| group.id.clone());
-    let lines = wrap_balanced(ctx, &label, ctx.fonts.ribbon.button_large, 2);
+    let lines = wrap_balanced(ctx, &label, ctx.fonts.button_large, 2);
     let max_line = lines
         .iter()
-        .map(|l| ctx.text_w(l, ctx.fonts.ribbon.button_large))
+        .map(|l| ctx.text_w(l, ctx.fonts.button_large))
         .fold(0.0f32, f32::max);
     max_line.max(40.0) + 12.0
 }
@@ -1510,7 +1523,7 @@ pub fn tab_content(
             scene,
             rect,
             "«",
-            ctx.fonts.ribbon.glyph,
+            ctx.fonts.glyph,
             ctx.theme.text,
             Horizontal::Center,
             Vertical::Center,
@@ -1749,23 +1762,23 @@ fn button_width_scaled(ctx: &Ctx, b: &ButtonSpec, size: CtrlSize) -> f32 {
         .unwrap_or_default();
     match size {
         CtrlSize::Large => {
-            let lines = wrap_balanced(ctx, &label, ctx.fonts.ribbon.button_large, 2);
+            let lines = wrap_balanced(ctx, &label, ctx.fonts.button_large, 2);
             let max_line = lines
                 .iter()
-                .map(|l| ctx.text_w(l, ctx.fonts.ribbon.button_large))
+                .map(|l| ctx.text_w(l, ctx.fonts.button_large))
                 .fold(0.0f32, f32::max);
             max_line.max(28.0) + 12.0
         }
         CtrlSize::Medium => {
-            let lines = wrap_width(ctx, &label, ctx.fonts.ribbon.button_large, 64.0);
+            let lines = wrap_width(ctx, &label, ctx.fonts.button_large, 64.0);
             let max_line = lines
                 .iter()
                 .take(2)
-                .map(|l| ctx.text_w(l, ctx.fonts.ribbon.button_large))
+                .map(|l| ctx.text_w(l, ctx.fonts.button_large))
                 .fold(0.0f32, f32::max);
             (max_line + 16.0 + 8.0).max(52.0)
         }
-        CtrlSize::Small => (ctx.text_w(&label, ctx.fonts.ribbon.button_small) + 16.0 + 8.0).max(40.0),
+        CtrlSize::Small => (ctx.text_w(&label, ctx.fonts.button_small) + 16.0 + 8.0).max(40.0),
     }
 }
 
@@ -1782,7 +1795,7 @@ fn gallery_col_widths(
     let cols = cols.max(1);
     // a trailing space after the caption so the last character never
     // touches the column edge
-    let trail = ctx.text_w(" ", ctx.fonts.ribbon.menu);
+    let trail = ctx.text_w(" ", ctx.fonts.menu);
     let mut text: Vec<f32> = vec![0.0; cols];
     if g.show_label
         && let Some(items) = ctx
@@ -1793,7 +1806,7 @@ fn gallery_col_widths(
         for i in 0..items.get_count() {
             let w = items
                 .label_of(i)
-                .map(|l| ctx.text_w(&l, ctx.fonts.ribbon.menu))
+                .map(|l| ctx.text_w(&l, ctx.fonts.menu))
                 .unwrap_or(0.0);
             text[i % cols] = text[i % cols].max(w);
         }
@@ -1927,23 +1940,38 @@ fn build_group(
         // pane — there is no separate group caption under it.
         let rect = Rectangle::new(Point::new(x, y), Size::new(width, body_h(ctx) - 10.0));
         let target = Target::OverflowGroup(tab_idx, group_idx);
+        let open = matches!(
+            ctx.view().native_popup(),
+            Some(PopupKind::OverflowGroup { tab: t, group: g }) if t == tab_idx && g == group_idx
+        ) || matches!(
+            &ctx.state.popup,
+            Some(Popup { kind: PopupKind::OverflowGroup { tab: t, group: g }, .. })
+                if *t == tab_idx && *g == group_idx
+        );
+        let pressed = ctx.pressed(&target) || open;
         let hover = ctx.hovered(&target);
         quad(
             scene,
             rect,
-            if hover {
+            if pressed {
+                Fill::Color(ctx.theme.pressed_bg)
+            } else if hover {
                 Fill::Color(ctx.theme.hover_bg)
             } else {
                 Fill::Color(Color::TRANSPARENT)
             },
-            ctx.theme.hover_border.filter(|_| hover).map(|c| (c, lw(ctx, 1.0))),
+            if pressed {
+                ctx.theme.pressed_border.or(ctx.theme.hover_border).map(|c| (c, lw(ctx, 1.0)))
+            } else {
+                ctx.theme.hover_border.filter(|_| hover).map(|c| (c, lw(ctx, 1.0)))
+            },
             ctx.theme.button_radius,
         );
         scene.push(Node::new(rect, Cmd::Hit).target(target));
         let img = group
             .image
             .clone()
-            .map(crate::ribbon::image::UiImage::Named)
+            .map(crate::image::UiImage::Named)
             .unwrap_or_default();
         let label = group.label.clone().unwrap_or_else(|| group.id.clone());
         large_content(
@@ -2025,13 +2053,13 @@ fn build_group(
             Size::new(width + 6.0, FOOTER_H - 2.0),
         ),
         label,
-        ctx.fonts.ribbon.group_label,
+        ctx.fonts.group_label,
         ctx.theme.group_label,
         Horizontal::Center,
         Vertical::Center,
     );
     if let Some(cmd) = group.command.as_ref().and_then(|c| match c {
-        crate::ribbon::spec::CommandRef::Id(id) => Some(*id),
+        crate::spec::CommandRef::Id(id) => Some(*id),
         _ => None,
     }) {
         let rect = Rectangle::new(
@@ -2055,7 +2083,7 @@ fn build_group(
             scene,
             rect,
             "↗",
-            ctx.fonts.ribbon.glyph,
+            ctx.fonts.glyph,
             ctx.theme.group_label,
             Horizontal::Center,
             Vertical::Center,
@@ -2192,7 +2220,7 @@ fn large_content(
     ctx: &Ctx,
     scene: &mut Scene,
     rect: Rectangle,
-    img: crate::ribbon::image::UiImage,
+    img: crate::image::UiImage,
     label: &str,
     text_color: Color,
     opacity: f32,
@@ -2212,7 +2240,7 @@ fn large_content(
     );
     // at most 2 lines; the arrow follows the last line ("Move to ▾",
     // alone on the second line for single-line labels: "Paste ▾")
-    let mut lines = wrap_balanced(ctx, label, ctx.fonts.ribbon.button_large, 2);
+    let mut lines = wrap_balanced(ctx, label, ctx.fonts.button_large, 2);
     lines.truncate(2);
     if chevron_color.is_some() && lines.len() == 1 {
         lines.push(String::new());
@@ -2224,13 +2252,13 @@ fn large_content(
             Size::new(rect.width, LARGE_LINE_H),
         );
         if i == last && chevron_color.is_some() {
-            text_arrow(ctx, scene, lrect, line, ctx.fonts.ribbon.button_large, chevron_color.unwrap_or(text_color));
+            text_arrow(ctx, scene, lrect, line, ctx.fonts.button_large, chevron_color.unwrap_or(text_color));
         } else {
             text(
                 scene,
                 lrect,
                 line.clone(),
-                ctx.fonts.ribbon.button_large,
+                ctx.fonts.button_large,
                 text_color,
                 Horizontal::Center,
                 Vertical::Center,
@@ -2276,7 +2304,7 @@ fn triangle_down(scene: &mut Scene, cx: f32, cy: f32, w: f32, h: f32, color: Col
     scene.push(Node::new(
         Rectangle::new(Point::new(cx - w / 2.0, cy - h / 2.0), Size::new(w, h)),
         Cmd::Svg {
-            image: crate::ribbon::image::UiImage::Svg(svg),
+            image: crate::image::UiImage::Svg(svg),
             tint: None,
             opacity: 1.0,
         },
@@ -2315,9 +2343,9 @@ fn text_arrow(
     triangle_down(scene, x0 + total - 3.5, rect.y + rect.height / 2.0 + 0.5, 7.0, 5.0, color);
 }
 
-fn resolved(c: Option<&crate::ribbon::spec::CommandRef>) -> Option<u32> {
+fn resolved(c: Option<&crate::spec::CommandRef>) -> Option<u32> {
     match c {
-        Some(crate::ribbon::spec::CommandRef::Id(id)) => Some(*id),
+        Some(crate::spec::CommandRef::Id(id)) => Some(*id),
         _ => None,
     }
 }
@@ -2379,7 +2407,7 @@ fn button_contents(
             );
             if show_label {
                 let max_w = (rect.width - 22.0).max(10.0);
-                let lines = wrap_width(ctx, &label, ctx.fonts.ribbon.button_large, max_w);
+                let lines = wrap_width(ctx, &label, ctx.fonts.button_large, max_w);
                 let n = if size == CtrlSize::Medium && !compact {
                     2
                 } else {
@@ -2396,7 +2424,7 @@ fn button_contents(
                             Size::new(max_w, line_h),
                         ),
                         line.clone(),
-                        ctx.fonts.ribbon.button_large,
+                        ctx.fonts.button_large,
                         text_color,
                         Horizontal::Left,
                         Vertical::Center,
@@ -2451,8 +2479,9 @@ fn build_split_large(
     // fills per part
     quad(scene, main_rect, part_fill(main_hover, main_pressed), None, 0.0);
     quad(scene, drop_rect, part_fill(drop_hover, drop_pressed), None, 0.0);
-    // bound chrome: shared border + divider whenever either part is active
-    if main_hover || drop_hover {
+    // bound chrome: shared border + divider whenever either part is
+    // hovered or the dropdown stays open (even with the mouse away)
+    if main_hover || drop_hover || main_pressed || drop_pressed {
         let border_c = theme
             .pressed_border
             .filter(|_| main_pressed || drop_pressed)
@@ -2505,7 +2534,7 @@ fn build_split_large(
     // the arrow follows the label as if it were a trailing character
     // ("Move\nto ▼", alone on the second line for single-line labels:
     // "Paste\n▼") — self-drawn, so it works with any font
-    let mut lines = wrap_balanced(ctx, &label, ctx.fonts.ribbon.button_large, 2);
+    let mut lines = wrap_balanced(ctx, &label, ctx.fonts.button_large, 2);
     if lines.len() == 1 {
         lines.push(String::new());
     }
@@ -2518,13 +2547,13 @@ fn build_split_large(
             Size::new(drop_rect.width, line_h),
         );
         if i == last {
-            text_arrow(ctx, scene, lrect, line, ctx.fonts.ribbon.button_large, text_color);
+            text_arrow(ctx, scene, lrect, line, ctx.fonts.button_large, text_color);
         } else {
             text(
                 scene,
                 lrect,
                 line.clone(),
-                ctx.fonts.ribbon.button_large,
+                ctx.fonts.button_large,
                 text_color,
                 Horizontal::Center,
                 Vertical::Center,
@@ -2582,7 +2611,7 @@ fn build_split(
     };
     quad(scene, main_rect, part_fill(main_hover, main_pressed), None, 0.0);
     quad(scene, drop_rect, part_fill(drop_hover, drop_pressed), None, 0.0);
-    if main_hover || drop_hover {
+    if main_hover || drop_hover || main_pressed || drop_pressed {
         let border_c = theme
             .pressed_border
             .filter(|_| main_pressed || drop_pressed)
@@ -2667,12 +2696,12 @@ fn build_combo(ctx: &Ctx, scene: &mut Scene, rect: Rectangle, cmd: u32) {
             })
             .unwrap_or_default()
     };
-    let caret_x = rect.x + 6.0 + ctx.text_w(&content, ctx.fonts.ribbon.button_small);
+    let caret_x = rect.x + 6.0 + ctx.text_w(&content, ctx.fonts.button_small);
     text(
         scene,
         text_rect,
         content,
-        ctx.fonts.ribbon.button_small,
+        ctx.fonts.button_small,
         if enabled { ctx.theme.text } else { ctx.theme.text_disabled },
         Horizontal::Left,
         Vertical::Center,
@@ -2755,12 +2784,12 @@ fn build_spinner(ctx: &Ctx, scene: &mut Scene, rect: Rectangle, cmd: u32) {
         Point::new(rect.x + 4.0, rect.y),
         Size::new(rect.width - 20.0, rect.height),
     );
-    let caret_x = rect.x + 6.0 + ctx.text_w(&formatted, ctx.fonts.ribbon.button_small);
+    let caret_x = rect.x + 6.0 + ctx.text_w(&formatted, ctx.fonts.button_small);
     text(
         scene,
         text_rect,
         formatted,
-        ctx.fonts.ribbon.button_small,
+        ctx.fonts.button_small,
         if enabled { ctx.theme.text } else { ctx.theme.text_disabled },
         Horizontal::Left,
         Vertical::Center,
@@ -2855,7 +2884,7 @@ fn build_font_control(ctx: &Ctx, scene: &mut Scene, rect: Rectangle, cmd: u32) {
             Size::new(rect.width - 22.0, rect.height),
         ),
         label,
-        ctx.fonts.ribbon.button_small,
+        ctx.fonts.button_small,
         if enabled { ctx.theme.text } else { ctx.theme.text_disabled },
         Horizontal::Left,
         Vertical::Center,
@@ -2882,14 +2911,14 @@ fn build_color_picker(
     scene: &mut Scene,
     rect: Rectangle,
     cmd: u32,
-    c: &crate::ribbon::spec::ColorSpec,
+    c: &crate::spec::ColorSpec,
 ) {
     let enabled = ctx.enabled(cmd);
     let color = ctx
         .value(cmd, PropertyKey::Color)
         .and_then(|v| v.as_color())
-        .map(crate::ribbon::theme::rgb)
-        .unwrap_or(crate::ribbon::theme::rgb(0xC00000));
+        .map(crate::theme::rgb)
+        .unwrap_or(crate::theme::rgb(0xC00000));
     let monochrome = matches!(
         ctx.value(cmd, PropertyKey::ColorMode),
         Some(PropValue::ColorMode(SwatchColorMode::Monochrome))
@@ -2904,9 +2933,9 @@ fn build_color_picker(
         let img = c
             .image
             .as_ref()
-            .map(|i| crate::ribbon::image::UiImage::Named(i.clone()))
+            .map(|i| crate::image::UiImage::Named(i.clone()))
             .or_else(|| ctx.small_image(cmd))
-            .unwrap_or(crate::ribbon::image::UiImage::Icon("font_color"));
+            .unwrap_or(crate::image::UiImage::Icon("font_color"));
         let icon_size = if c.size == CtrlSize::Large && rect.height > 40.0 {
             32.0
         } else {
@@ -3094,7 +3123,7 @@ fn build_gallery(
                             Size::new((cw - icon - 3.0).max(4.0), 20.0),
                         ),
                         label.to_string(),
-                        ctx.fonts.ribbon.menu,
+                        ctx.fonts.menu,
                         text_color,
                         Horizontal::Left,
                         Vertical::Center,
@@ -3163,7 +3192,7 @@ fn build_gallery(
                 svg_node(
                     scene,
                     Rectangle::new(Point::new(z.x + 3.0, z.y + 4.0), Size::new(10.0, 10.0)),
-                    crate::ribbon::image::UiImage::Svg(svg),
+                    crate::image::UiImage::Svg(svg),
                     1.0,
                 );
             }

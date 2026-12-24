@@ -683,6 +683,7 @@ dependencies = [
  "gio",
  "glib",
  "iced",
+ "iced-ribbon",
  "image",
  "libloading 0.9.1",
  "resvg",
@@ -1235,6 +1236,17 @@ dependencies = [
  "iced_winit",
  "image",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "iced-ribbon"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "image",
+ "resvg",
+ "serde",
+ "yaml_serde",
 ]
 
 [[package]]

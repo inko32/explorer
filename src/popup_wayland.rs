@@ -22,6 +22,17 @@ use wayland_client::{Connection, QueueHandle};
 use crate::dnd_wayland::{Event, Handle, State};
 use crate::drag_paint::DragVisual;
 
+/// Where an off-window popup is anchored, in app-logical window
+/// coordinates.
+#[derive(Clone, Copy, Debug)]
+pub enum PopupAnchor {
+    /// 1x1 point at the tracked pointer position (context menus).
+    Pointer,
+    /// Anchor rectangle (e.g. a ribbon button / collapsed group);
+    /// the popup opens 1px below its bottom-left corner.
+    Rect { x: f32, y: f32, w: f32, h: f32 },
+}
+
 /// Popup commands GUI -> side-channel thread.
 pub(crate) enum Cmd {
     /// Open an off-window menu popup, showing the painted pixels.
@@ -34,6 +45,7 @@ pub(crate) enum Cmd {
     Open {
         painted: f32,
         system: f32,
+        anchor: PopupAnchor,
         visual: DragVisual,
     },
     /// Re-paint an open popup (hover changes).
@@ -43,10 +55,17 @@ pub(crate) enum Cmd {
 }
 
 impl Handle {
-    pub fn open_popup(&self, painted: f32, system: f32, visual: DragVisual) {
+    pub fn open_popup(
+        &self,
+        painted: f32,
+        system: f32,
+        anchor: PopupAnchor,
+        visual: DragVisual,
+    ) {
         self.send(crate::dnd_wayland::Cmd::Popup(Cmd::Open {
             painted,
             system,
+            anchor,
             visual,
         }));
     }
@@ -66,8 +85,9 @@ pub(crate) fn apply(state: &mut State, cmd: Cmd, qh: &QueueHandle<State>) {
         Cmd::Open {
             painted,
             system,
+            anchor,
             visual,
-        } => open(state, painted, system, visual, qh),
+        } => open(state, painted, system, anchor, visual, qh),
         Cmd::Update(visual) => {
             if let Some(p) = &mut state.popup {
                 commit_popup_pixels(&mut state.popup_pool, p, visual);
@@ -163,11 +183,17 @@ impl<D> smithay_client_toolkit::dispatch2::Dispatch2<
     }
 }
 
-/// Open (or replace) the menu popup at the tracked pointer position.
-fn open(state: &mut State, painted: f32, system: f32, visual: DragVisual, qh: &QueueHandle<State>) {
+/// Open (or replace) the menu popup at the requested anchor.
+fn open(
+    state: &mut State,
+    painted: f32,
+    system: f32,
+    anchor: PopupAnchor,
+    visual: DragVisual,
+    qh: &QueueHandle<State>,
+) {
     // replace any open popup
     state.popup = None;
-    let anchor = (state.ptr_pos.0.round() as i32, state.ptr_pos.1.round() as i32);
     let pos = state.xdg.xdg_wm_base().create_positioner(qh, PosData);
     let (w, h) = (visual.width.max(1) as i32, visual.height.max(1) as i32);
     // logical size/anchor: the parent surface-local space,
@@ -197,16 +223,31 @@ fn open(state: &mut State, painted: f32, system: f32, visual: DragVisual, qh: &Q
         (h as f32 / unit).round().max(1.0) as i32,
     );
     pos.set_size(pw, ph);
-    pos.set_anchor_rect(anchor.0, anchor.1, 1, 1);
     use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::{
         Anchor, ConstraintAdjustment, Gravity,
     };
-    pos.set_anchor(Anchor::TopLeft);
-    // the surface is placed TOWARDS the gravity: bottom_right
-    // puts the menu's top-left at the cursor (extends
-    // down-right); the constraint adjustment flips it at
-    // screen edges
-    pos.set_gravity(Gravity::BottomRight);
+    match anchor {
+        PopupAnchor::Pointer => {
+            let pt = (state.ptr_pos.0.round() as i32, state.ptr_pos.1.round() as i32);
+            pos.set_anchor_rect(pt.0, pt.1, 1, 1);
+            pos.set_anchor(Anchor::TopLeft);
+            // the surface is placed TOWARDS the gravity: bottom_right
+            // puts the menu's top-left at the cursor (extends
+            // down-right); the constraint adjustment flips it at
+            // screen edges
+            pos.set_gravity(Gravity::BottomRight);
+        }
+        PopupAnchor::Rect { x, y, w, h } => {
+            // app-logical -> parent surface-local (compositor) units
+            let k = painted / unit;
+            let ax = (x * k).round() as i32;
+            let ay = ((y + h + 1.0) * k).round() as i32;
+            let aw = (w * k).round().max(1.0) as i32;
+            pos.set_anchor_rect(ax, ay, aw, 1);
+            pos.set_anchor(Anchor::BottomLeft);
+            pos.set_gravity(Gravity::BottomRight);
+        }
+    }
     // let the compositor flip/slide the menu to stay on screen
     pos.set_constraint_adjustment(
         ConstraintAdjustment::FlipX

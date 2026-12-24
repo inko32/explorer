@@ -241,7 +241,7 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
         state.scale_dpi(),
     );
     let skin = if state.dark { skin::dark() } else { skin::light() };
-    let (ft, fr, fb, fl) = crate::border::frame_insets(state);
+    let (_, fr, _, fl) = crate::border::frame_insets(state);
     let content_w = state.win_w - fl - fr;
     // thresholds are in ribbon layout units; win_w is in compositor
     // units — the --dpi multiplier separates the two
@@ -318,219 +318,7 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
         root = root.push(main.boxed());
     }
     root = root.push(crate::status::statusbar(state, skin));
-    let framed: Element<Message> = if state.self_border {
-        match state.frame_style {
-            // Win8: two-tone frame — deep 1px outer edge (#368BE9), light
-            // fill (#6BADF6); total insets unchanged (2/6/6/6).
-            crate::model::FrameStyle::Win8 => container(
-                container(root)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .padding(iced::Padding {
-                        top: ft - 1.0,
-                        right: fr - 1.0,
-                        bottom: fb - 1.0,
-                        left: fl - 1.0,
-                    })
-                    .style(move |_: &iced::Theme| container::Style {
-                        background: Some(skin.accent.into()),
-                        ..Default::default()
-                    }),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(1.0)
-            .style(move |_: &iced::Theme| container::Style {
-                background: Some(skin.accent_dark.into()),
-                ..Default::default()
-            })
-            .boxed(),
-            // Win10: 1px dark.
-            crate::model::FrameStyle::Win10 => container(root)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(iced::Padding {
-                    top: ft,
-                    right: fr,
-                    bottom: fb,
-                    left: fl,
-                })
-                .style(move |_: &iced::Theme| container::Style {
-                    background: Some(crate::border::frame_color(state, skin).into()),
-                    ..Default::default()
-                })
-                .boxed(),
-            // Win8.1: 1px outer outline + 6px border
-            // + 1px inner outline per side; the top inner outline is the
-            // 1px row directly below the 29px title bar. The 1px outlines
-            // keep a constant physical width (never DPI-scaled).
-            crate::model::FrameStyle::Win81 => {
-                let outline_w = crate::theme::border_w(1.0);
-                use crate::border::win81 as w81;
-                // a solid strip positioned inside the window (frame-level
-                // details: the top inner outline, the maximized
-                // title-bar extensions)
-                let strip = |y: f32,
-                             h: f32,
-                             l: f32,
-                             r: f32,
-                             c: iced::Color|
-                -> Element<'static, Message> {
-                    container(
-                        container(Space::new().width(Length::Fill))
-                            .width(Length::Fill)
-                            .height(Length::Fixed(h))
-                            .style(move |_: &iced::Theme| container::Style {
-                                background: Some(c.into()),
-                                ..Default::default()
-                            }),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .padding(iced::Padding {
-                        top: y,
-                        right: r,
-                        left: l,
-                        ..Default::default()
-                    })
-                    .boxed()
-                };
-                // the vertical counterpart: a solid bar at x, inset
-                // t/b, width w
-                let vstrip = |x: f32,
-                              w: f32,
-                              t: f32,
-                              b: f32,
-                              c: iced::Color|
-                -> Element<'static, Message> {
-                    container(
-                        container(Space::new().height(Length::Fill))
-                            .width(Length::Fixed(w))
-                            .height(Length::Fill)
-                            .style(move |_: &iced::Theme| container::Style {
-                                background: Some(c.into()),
-                                ..Default::default()
-                            }),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .padding(iced::Padding {
-                        left: x,
-                        top: t,
-                        bottom: b,
-                        ..Default::default()
-                    })
-                    .boxed()
-                };
-                let framed: Element<Message> = if state.maximized {
-                    // maximized: zero insets (see frame_insets_pub) — the
-                    // frame is gone entirely (outer outline, 6px side/
-                    // bottom border, side inner outlines all omitted) and
-                    // the content extends to the window edges; only the
-                    // 1px inner outline under the title bar remains,
-                    // drawn as a full-width strip below
-                    container(root).width(Length::Fill).height(Length::Fill).boxed()
-                } else {
-                    // Flattened frame — tiled strips, not nested fills.
-                    // The frame colors are translucent (win81theme.yaml
-                    // border_opacity) and nested container backgrounds
-                    // would compound the alpha: the title bar (accent
-                    // over the accent fill) blended darker than the
-                    // border strips beside it. Here every frame pixel
-                    // is exactly ONE translucent layer over the desktop
-                    // or the opaque content; regions that share a color
-                    // (the accent beside the title bar) are one draw.
-                    let side = 6.0; // sizing border, like the Win8 frame
-                    let o = outline_w;
-                    let h = state.win_h;
-                    // the title bar's bottom edge (= the strip start)
-                    let bar_bottom = ft + crate::border::win81_bar_h(false);
-                    // title bar at the CONTENT origin (inset by the
-                    // frame insets): its contextual blocks position
-                    // themselves above their ribbon tabs, so the bar
-                    // must align with the ribbon. The accent strips
-                    // beside it come from the frame (they start at the
-                    // top, not below the bar).
-                    let titled = container(crate::border::titlebar(state, skin))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .padding(iced::Padding {
-                            top: ft,
-                            right: fr,
-                            left: fl,
-                            ..Default::default()
-                        });
-                    // content below the title bar + the top inner outline
-                    let body = container(root)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .padding(iced::Padding {
-                            top: ft
-                                + crate::border::titlebar_h(
-                                    crate::model::FrameStyle::Win81,
-                                    false,
-                                ),
-                            right: fr,
-                            bottom: fb,
-                            left: fl,
-                        });
-                    stack![
-                        titled,
-                        body,
-                        // outer outline: 1px perimeter
-                        vstrip(0.0, o, o, o, w81::outline()),
-                        vstrip(state.win_w - o, o, o, o, w81::outline()),
-                        strip(0.0, o, 0.0, 0.0, w81::outline()),
-                        strip(h - o, o, 0.0, 0.0, w81::outline()),
-                        // accent fill, beside the title bar: flush to
-                        // the bar — it also covers the inner outline's
-                        // column (y ft..bar_bottom)
-                        vstrip(o, side + o, ft, h - bar_bottom, w81::accent()),
-                        vstrip(state.win_w - o - side - o, side + o, ft, h - bar_bottom, w81::accent()),
-                        // accent fill below the title bar: the inner
-                        // outline takes its column back
-                        vstrip(o, side, bar_bottom, o + side, w81::accent()),
-                        vstrip(state.win_w - o - side, side, bar_bottom, o + side, w81::accent()),
-                        strip(h - o - side, side, o, o, w81::accent()),
-                        // inner outline: sides below the title bar + bottom
-                        vstrip(o + side, o, bar_bottom, fb - o, w81::outline()),
-                        vstrip(state.win_w - o - side - o, o, bar_bottom, fb - o, w81::outline()),
-                        strip(h - fb, o, o + side + o, o + side + o, w81::outline()),
-                    ]
-                    .boxed()
-                };
-                // the top inner outline: the 1px row directly below the
-                // title bar (its bottom line rises when maximized —
-                // 20px buttons + 3px space instead of 9px). Not
-                // maximized: it spans the content (between the side
-                // inner outlines); maximized: zero insets put the title
-                // bar at y=0 and the line spans the full window width.
-                let (line_y, line_l, line_r) = if state.maximized {
-                    (crate::border::win81_bar_h(true), 0.0, 0.0)
-                } else {
-                    (ft + crate::border::win81_bar_h(false), fl, fr)
-                };
-                // the inner outline first, then the frame, then the
-                // Win8.1 contextual blocks' 1px "tails": each block
-                // continues 1 physical px below the bar, overriding the
-                // outline row (drawn last — no Stack size tricks needed).
-                // Tails are a non-maximized detail: maximized blocks
-                // fill the 23px bar (their spec height doesn't fit).
-                let mut layers: Vec<Element<'_, Message>> = vec![
-                    strip(line_y, outline_w, line_l, line_r, w81::outline()),
-                    framed,
-                ];
-                if !state.maximized {
-                    for (x, w, c) in crate::border::contextual_extenders(state) {
-                        layers.push(strip(line_y, outline_w, x, state.win_w - x - w, c));
-                    }
-                }
-                iced::widget::Stack::with_children(layers).boxed()
-            }
-        }
-    } else {
-        root.boxed()
-    };
+    let framed = crate::border::frame(state, skin, root.boxed());
     if state.self_border {
         let grab = match state.frame_style {
             // Win8/Win8.1 have the thick sizing border
@@ -575,9 +363,9 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
                 // hosted by the side-channel popup — nothing in-window
             } else {
                 let el = if state.menu_cfg.layout.popup {
-                    crate::menu::host(open, &state.menu_cfg, skin)
+                    crate::menu::host(open, state)
                 } else {
-                    crate::menu::layer(open, &state.menu_cfg, skin)
+                    crate::menu::layer(open, state)
                 };
                 s = s.push(el);
             }
@@ -600,9 +388,9 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
             && !state.menu_popup
         {
             let el = if state.menu_cfg.layout.popup {
-                crate::menu::host(open, &state.menu_cfg, skin)
+                crate::menu::host(open, state)
             } else {
-                crate::menu::layer(open, &state.menu_cfg, skin)
+                crate::menu::layer(open, state)
             };
             let mut s: iced::widget::Stack<Element<'_, Message>> = stack![framed];
             if let Some(b) = drag_icon_badge(state, skin) {

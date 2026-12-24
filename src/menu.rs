@@ -6,19 +6,18 @@
 //! This module owns: loading + validation (`MenuCfg::load`), file-type
 //! detection (`groups_for`), menu construction (`build_*`), the open
 //! backend + YAML-defined commands (`open_files` / `run_custom`) and the
-//! reusable renderer (`view` + the `OnRightFree` background wrapper).
+//! ribbon-popup menu hosts (`layer` / `host` / `paint_popup`) + the
+//! `OnRightFree` background wrapper.
 
 use std::path::{Path, PathBuf};
 
 use iced::Widget as _;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
-use iced::advanced::{Layout, Renderer as _, Shell, layout, overlay, renderer};
-use iced::widget::{Space, column, container, mouse_area, row, text};
-use iced::{Color, Element, Length, Point, Rectangle, Size, Vector, mouse};
+use iced::advanced::{Layout, Shell, layout, overlay, renderer};
+use iced::{Element, Length, Point, Rectangle, Size, Vector, mouse};
 use serde::Deserialize;
 
-use crate::model::Message;
-use crate::ui_common::skin;
+use crate::model::{Explorer, Message};
 
 // ---------------------------------------------------------------------------
 // configuration (assets/menu.yaml)
@@ -109,37 +108,14 @@ impl Default for KdeCfg {
 }
 
 
-/// Windows-style menu metrics.
-#[derive(Clone, Copy, Debug, Deserialize)]
+/// Context-menu hosting options. Menu geometry and colors come from
+/// the shared ribbon popup layout (`iced_ribbon::menu`).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct LayoutCfg {
-    pub min_width: f32,
-    pub item_height: f32,
-    pub gutter: f32,
-    pub icon_size: f32,
-    pub separator_height: f32,
-    pub pad_h: f32,
-    pub font_size: f32,
-    pub corner_radius: f32,
     /// Render the menu as an independent overlay layer (experimental;
     /// default false = in-window rendering with a modal shield).
     pub popup: bool,
-}
-
-impl Default for LayoutCfg {
-    fn default() -> Self {
-        Self {
-            min_width: 220.0,
-            item_height: 24.0,
-            gutter: 28.0,
-            icon_size: 16.0,
-            separator_height: 9.0,
-            pad_h: 6.0,
-            font_size: 12.0,
-            corner_radius: 0.0,
-            popup: false,
-        }
-    }
 }
 
 /// Defaults for a built-in command id (`commands:` section).
@@ -606,163 +582,81 @@ pub fn open_files(cfg: &MenuCfg, paths: &[PathBuf]) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// renderer (reusable: every menu kind draws through view())
+// renderer (every menu kind draws the shared ribbon-popup scene)
 
-/// Windows-style context menu. Reusable: pure view of the resolved
-/// entries; the caller positions it (ui.rs floats it at the anchor).
-pub fn view<'a>(open: &'a Open, cfg: &'a MenuCfg, skin: skin::Skin) -> Element<'a, Message> {
-    let l = &cfg.layout;
-    // Adaptive width: estimated from the content (text metrics are not
-    // available in view(); the estimate matches the ribbon's fallback)
-    let est = |s: &str| s.chars().count() as f32 * l.font_size * 0.58;
-    let content_w = open
-        .entries
-        .iter()
-        .map(|e| match e {
-            Entry::Item(i) => {
-                l.gutter
-                    + est(&i.label)
-                    + if i.shortcut.is_empty() {
-                        0.0
-                    } else {
-                        l.gutter + est(&i.shortcut)
-                    }
-                    + l.pad_h
-                    + 4.0
-            }
-            Entry::Sep => 0.0,
-        })
-        .fold(l.min_width, f32::max)
-        .ceil();
-    let mut col: iced::widget::Column<iced::Element<'_, Message>> = column![].spacing(0);
-    for (i, entry) in open.entries.iter().enumerate() {
-        match entry {
-            Entry::Sep => {
-                // 1px line after the icon gutter, vertically centered
-                col = col.push(
-                    container(
-                        row![
-                            Space::new().width(Length::Fixed(l.gutter)),
-                            container(Space::new().width(Length::Fill).height(Length::Fixed(crate::theme::border_w(1.0))))
-                                .width(Length::Fill)
-                                .style(move |_t: &iced::Theme| container::Style {
-                                    background: Some(skin.menu_section_border.into()),
-                                    ..Default::default()
-                                }),
-                            Space::new().width(Length::Fixed(l.pad_h)),
-                        ]
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fixed(l.separator_height))
-                    .boxed(),
-                );
-            }
-            Entry::Item(item) => col = col.push(item_row(i, item, open.hover == Some(i), l, skin)),
-        }
-    }
-    let m = mouse_area(
-        container(col)
-            .width(Length::Fixed(content_w))
-            .style(move |_t: &iced::Theme| container::Style {
-                background: Some(skin.menu_bg.into()),
-                border: iced::Border {
-                    color: skin.menu_border,
-                    width: crate::theme::border_w(1.0),
-                    radius: l.corner_radius.into(),
-                },
-                shadow: iced::Shadow {
-                    color: Color { a: 0.25, ..skin.text },
-                    offset: iced::Vector::new(2.0, 2.0),
-                    blur_radius: 6.0,
-                },
-                ..Default::default()
-            }),
+/// Ribbon popup metrics + theme: context menus render with the exact
+/// same layout as ribbon dropdowns (e.g. Properties and Filters).
+fn shared_metrics(state: &Explorer) -> iced_ribbon::menu::Metrics {
+    iced_ribbon::menu::Metrics::ribbon_popup(
+        state.fonts.ribbon.menu,
+        crate::theme::border_w(1.0),
     )
-    // Ribbon-style hover: ONE hit-test at the menu level (the row
-    // geometry is fixed and known here). Per-item on_enter/on_exit
-    // publishes both messages on a single CursorMoved in tree order —
-    // moving up ended with the stale on_exit(None), so the highlight
-    // only ever worked top-to-bottom.
-    .on_move(move |pos| {
-        Message::MenuHover(hover_at(&open.entries, pos.y, l))
-    })
-    .on_exit(Message::MenuHover(None));
-    m.boxed()
 }
 
-/// The entry index under a menu-local `y`, or None over separators,
-/// the border, or below the last item. Mirrors the fixed row geometry
-/// of `view` (items of `item_height`, separators of `separator_height`,
-/// content starting after the 1px border).
-pub(crate) fn hover_at(entries: &[Entry], y: f32, l: &LayoutCfg) -> Option<usize> {
-    let mut top = crate::theme::border_w(1.0);
-    for (i, e) in entries.iter().enumerate() {
-        let h = match e {
-            Entry::Item(_) => l.item_height,
-            Entry::Sep => l.separator_height,
-        };
-        if y >= top && y < top + h {
-            return match e {
-                Entry::Item(_) => Some(i),
-                Entry::Sep => None,
-            };
-        }
-        top += h;
-    }
-    None
+fn ribbon_theme(state: &Explorer) -> iced_ribbon::Theme {
+    crate::ribbon::theme(state.dark, state.disabled_gray, state.scale_dpi(), state.focused)
 }
 
-fn item_row<'a>(
-    i: usize,
-    item: &'a Item,
-    hovered: bool,
-    l: &LayoutCfg,
-    skin: skin::Skin,
-) -> Element<'a, Message> {
-    let color = if item.enabled { skin.text } else { skin.disabled };
-    // base on the resolved primary family (fonts.yaml priority list),
-    // not Font::DEFAULT: an explicit .font() replaces the app's
-    // default_font and would drop Selawik for generic sans-serif
-    let bold = iced::Font {
-        weight: if item.bold { iced::font::Weight::Bold } else { iced::font::Weight::Normal },
-        ..crate::fonts::primary()
-    };
-    let icon_el: Element<Message> = match &item.icon {
-        Some(name) => crate::ui_common::icon(name, l.icon_size, skin),
-        None => Space::new().width(Length::Fixed(l.icon_size)).boxed(),
-    };
-    let mut r: iced::widget::Row<iced::Element<'_, Message>> = row![
-        container(icon_el).width(Length::Fixed(l.gutter)).align_x(iced::alignment::Horizontal::Center),
-        text(item.label.clone()).size(l.font_size).font(bold).color(color),
-    ];
-    if !item.shortcut.is_empty() {
-        r = r
-            .push(Space::new().width(Length::Fixed(l.gutter)).boxed())
-            .push(text(item.shortcut.clone()).size(l.font_size).color(skin.subtle).boxed());
+fn shared_entries(entries: &[Entry]) -> Vec<iced_ribbon::menu::Entry> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| match entry {
+            Entry::Sep => iced_ribbon::menu::Entry::Separator,
+            Entry::Item(item) => {
+                let mut shared = iced_ribbon::menu::Item::new(index as u32, item.label.clone());
+                shared.shortcut = item.shortcut.clone();
+                shared.image = item
+                    .icon
+                    .as_ref()
+                    .map(|name| iced_ribbon::UiImage::Named(name.clone()));
+                shared.enabled = item.enabled;
+                shared.bold = item.bold;
+                iced_ribbon::menu::Entry::Item(shared)
+            }
+        })
+        .collect()
+}
+
+fn menu_event(event: iced_ribbon::menu::Event) -> Option<Message> {
+    use iced_ribbon::menu::Event;
+    use iced_ribbon::widget::Target;
+    match event {
+        Event::Hover(Some(Target::MenuItem(index))) => Some(Message::MenuHover(Some(index as usize))),
+        Event::Hover(_) => Some(Message::MenuHover(None)),
+        Event::Activate(Target::MenuItem(index)) => Some(Message::MenuPick(index as usize)),
+        Event::Activate(_) => None,
+        Event::Close => Some(Message::CloseMenu),
     }
-    let mut cell = container(r.align_y(iced::Alignment::Center))
-        .width(Length::Fill)
-        .height(Length::Fixed(l.item_height))
-        .padding(iced::Padding { top: 0.0, right: l.pad_h, bottom: 0.0, left: 0.0 })
-        .align_y(iced::alignment::Vertical::Center);
-    if item.enabled && hovered {
-        cell = cell.style(move |_t: &iced::Theme| container::Style {
-            background: Some(skin.hover.into()),
-            border: iced::Border {
-                color: skin.nav_hover_border,
-                width: crate::theme::border_w(1.0),
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        });
-    }
-    let area = mouse_area(cell);
-    if item.enabled {
-        area.on_press(Message::MenuPick(i)).boxed()
-    } else {
-        area.boxed()
-    }
+}
+
+fn menu_scene(
+    open: &Open,
+    state: &Explorer,
+    measure: &dyn Fn(&str, f32, bool) -> f32,
+) -> iced_ribbon::widget::scene::Scene {
+    let entries = shared_entries(&open.entries);
+    let hover = open
+        .hover
+        .map(|index| iced_ribbon::widget::Target::MenuItem(index as u32));
+    iced_ribbon::menu::scene(
+        &entries,
+        &[],
+        hover.as_ref(),
+        &shared_metrics(state),
+        &iced_ribbon::menu::MenuTheme::from_ribbon(&ribbon_theme(state)),
+        measure,
+    )
+}
+
+/// The entry index under a menu-local `y`, using the shared row geometry.
+pub(crate) fn hover_at(entries: &[Entry], y: f32) -> Option<usize> {
+    iced_ribbon::menu::hover_at_by(
+        entries,
+        y,
+        &iced_ribbon::menu::Metrics::default(),
+        |entry| matches!(entry, Entry::Item(_)),
+    )
 }
 
 /// Right-click wrapper for the folder-view background: children first
@@ -904,23 +798,20 @@ mod tests {
 
     #[test]
     fn hover_hit_test_matches_row_geometry() {
-        let c = cfg();
-        let l = &c.layout;
         let item = || Entry::Item(Item::plain("x", "x".into()));
         let entries = vec![item(), Entry::Sep, item()];
-        let b = crate::theme::border_w(1.0);
-        let h = l.item_height;
-        let s = l.separator_height;
-        // on the border / over a separator / below the last row: nothing
-        assert_eq!(hover_at(&entries, b - 0.5, l), None);
-        assert_eq!(hover_at(&entries, b + h + s / 2.0, l), None);
-        assert_eq!(hover_at(&entries, b + 2.0 * h + s + 1.0, l), None);
+        let m = iced_ribbon::menu::Metrics::default();
+        let (b, h, s) = (m.vertical_padding, m.item_height, m.separator_height);
+        // on the padding / over a separator / below the last row: nothing
+        assert_eq!(hover_at(&entries, b - 0.5), None);
+        assert_eq!(hover_at(&entries, b + h + s / 2.0), None);
+        assert_eq!(hover_at(&entries, b + 2.0 * h + s + 1.0), None);
         // the first and last rows resolve in both directions — the
         // hit-test is order-independent, unlike enter/exit pairs
-        assert_eq!(hover_at(&entries, b + 0.5, l), Some(0));
-        assert_eq!(hover_at(&entries, b + h - 0.5, l), Some(0));
-        assert_eq!(hover_at(&entries, b + h + s + 0.5, l), Some(2));
-        assert_eq!(hover_at(&entries, b + 2.0 * h + s - 0.5, l), Some(2));
+        assert_eq!(hover_at(&entries, b + 0.5), Some(0));
+        assert_eq!(hover_at(&entries, b + h - 0.5), Some(0));
+        assert_eq!(hover_at(&entries, b + h + s + 0.5), Some(2));
+        assert_eq!(hover_at(&entries, b + 2.0 * h + s - 0.5), Some(2));
     }
 
     fn resolve_all(c: &MenuCfg, specs: &[ItemSpec]) -> Vec<Entry> {
@@ -1047,412 +938,56 @@ mod tests {
     }
 }
 
-/// Off-window popup painting (Wayland xdg_popup via the side channel):
-/// a pixel sibling of [`view`] with the same geometry constants and
-/// colors, but real text metrics (available here, unlike in view()).
-/// Returns the premultiplied-RGBA pixels to upload.
+/// Paint the shared menu scene for the Wayland xdg_popup host.
 pub fn paint_popup(
     open: &Open,
-    cfg: &MenuCfg,
-    skin: skin::Skin,
+    state: &Explorer,
     scale: f32,
 ) -> Option<crate::drag_paint::DragVisual> {
-    use crate::drag_paint::{draw_text_weighted, text_size_weighted, Canvas};
+    use crate::drag_paint::text_size_weighted;
 
-    let l = &cfg.layout;
-    let scale = scale.max(1.0);
-    let border = crate::theme::border_w(1.0);
     if open.entries.is_empty() {
         return None;
     }
-
-    // --- width: real metrics, same paddings as `view` ---
-    let mut content_w = l.min_width;
-    for e in &open.entries {
-        if let Entry::Item(i) = e {
-            let label = text_size_weighted(&i.label, l.font_size * scale, i.bold).0 / scale;
-            let w = l.gutter
-                + label
-                + if i.shortcut.is_empty() {
-                    0.0
-                } else {
-                    l.gutter + text_size_weighted(&i.shortcut, l.font_size * scale, false).0 / scale
-                }
-                + l.pad_h
-                + 4.0;
-            content_w = content_w.max(w);
-        }
-    }
-    let w = ((content_w + border * 2.0) * scale).ceil() as u32;
-
-    // --- height: the fixed row geometry of `hover_at` ---
-    let rows_h: f32 = open
-        .entries
-        .iter()
-        .map(|e| match e {
-            Entry::Item(_) => l.item_height,
-            Entry::Sep => l.separator_height,
-        })
-        .sum();
-    let h = ((rows_h + border * 2.0) * scale).ceil() as u32;
-
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let mut cv = Canvas { px: &mut px, w, h };
-
-    // drop shadow (the in-window menu's blur becomes a flat plate here)
-    let shadow = [skin.text.r, skin.text.g, skin.text.b]
-        .map(|c| (c * 255.0) as u8);
-    cv.fill_rect(
-        scale,
-        border + 2.0,
-        border + 2.0,
-        content_w + border,
-        rows_h + border,
-        iced::Color::from_rgba8(shadow[0], shadow[1], shadow[2], 0.25),
-        96,
-    );
-
-    // frame + background
-    cv.fill_rect(1.0, 0.0, 0.0, w as f32, h as f32, skin.menu_bg, 255);
-    cv.stroke_rect(0.0, 0.0, w as f32, h as f32, skin.menu_border);
-
-    // --- rows ---
-    let mut top = border;
-    for (i, entry) in open.entries.iter().enumerate() {
-        match entry {
-            Entry::Sep => {
-                // 1px line after the icon gutter, vertically centered
-                let y = (top + l.separator_height / 2.0) * scale;
-                let x0 = (border + l.gutter) * scale;
-                let x1 = (border + content_w - l.pad_h) * scale;
-                let line = crate::drag_paint::rgba255(skin.menu_section_border);
-                let xx = x0 as i32;
-                let yy = y as i32;
-                for x in xx..x1 as i32 {
-                    cv.blend(x, yy, line, 255);
-                }
-                top += l.separator_height;
-            }
-            Entry::Item(item) => {
-                let row_top = top;
-                if item.enabled && open.hover == Some(i) {
-                    // fill and border both go through the same scale
-                    cv.fill_rect(scale, border, row_top, content_w, l.item_height, skin.hover, 255);
-                    cv.stroke_rect(border * scale, row_top * scale, content_w * scale, l.item_height * scale, skin.nav_hover_border);
-                }
-                // icon (rasterized from the active pack)
-                if let Some(name) = &item.icon {
-                    let icon = crate::icon::raster(name, (l.icon_size * scale).round() as u32, &skin);
-                    let ix = border + (l.gutter - l.icon_size) / 2.0;
-                    let iy = row_top + (l.item_height - l.icon_size) / 2.0;
-                    cv.blend_icon(1.0, ix, iy, l.icon_size, &icon, 255);
-                }
-                let color = if item.enabled { skin.text } else { skin.disabled };
-                let c = crate::drag_paint::rgba255(color);
-                let size = l.font_size * scale;
-                let (tw, th) = text_size_weighted(&item.label, size, item.bold);
-                let tx = (border + l.gutter) * scale;
-                let ty = (row_top + (l.item_height - th / scale) / 2.0) * scale;
-                draw_text_weighted(&mut cv, tx, ty, size, &item.label, c, item.bold);
-                if !item.shortcut.is_empty() {
-                    let sx = (border + l.gutter + tw / scale + l.gutter) * scale;
-                    let (sw, sh) = text_size_weighted(&item.shortcut, size, false);
-                    let sy = (row_top + (l.item_height - sh / scale) / 2.0) * scale;
-                    draw_text_weighted(&mut cv, sx, sy, size, &item.shortcut, crate::drag_paint::rgba255(skin.subtle), false);
-                    let _ = sw;
-                }
-                top += l.item_height;
-            }
-        }
-    }
-
-    Some(crate::drag_paint::DragVisual {
-        width: w,
-        height: h,
-        pixels: px,
-    })
+    let scene = menu_scene(open, state, &|text, size, bold| {
+        text_size_weighted(text, size, bold).0
+    });
+    crate::drag_paint::paint_ribbon_scene(&scene, &ribbon_theme(state), scale, state.dark)
 }
 
-/// Menu layer for ui.rs (default in-window rendering): the floated menu
-/// over a modal shield that swallows every pointer event — iced stacks
-/// stop dispatching at the first captured event, and the LAST child is
-/// on top (gets events first), so the menu handles its own hover/clicks
-/// and the shield blocks everything behind it. A press outside the menu
-/// closes it (`menu_click_through`: it also reaches the items behind).
-pub fn layer<'a>(open: &'a Open, cfg: &'a MenuCfg, skin: skin::Skin) -> Element<'a, Message> {
-    let (x, y) = (open.x, open.y);
-    let menu = iced::widget::float(view(open, cfg, skin)).translate(
-        move |bounds, viewport| {
-            let tx = if x + bounds.width > viewport.width - 4.0 {
-                x - bounds.width // flip: clicked point = right corner
-            } else {
-                x
-            };
-            let ty = if y + bounds.height > viewport.height - 4.0 {
-                y - bounds.height // flip: clicked point = bottom corner
-            } else {
-                y
-            };
-            Vector::new(tx.max(0.0) - bounds.x, ty.max(0.0) - bounds.y)
+/// Menu layer for ui.rs (default in-window rendering).
+pub fn layer<'a>(open: &'a Open, state: &'a Explorer) -> Element<'a, Message> {
+    let scene = menu_scene(open, state, &|text, size, _bold| {
+        crate::text_metrics::measure(text, size, crate::fonts::primary()).0
+    });
+    iced_ribbon::menu::layer(
+        scene,
+        Point::new(open.x, open.y),
+        ribbon_theme(state),
+        crate::fonts::primary(),
+        menu_event,
+        state.menu_cfg.settings.menu_click_through.0,
+    )
+}
+
+/// Independent overlay host for `menu.yaml layout.popup: true`.
+pub fn host<'a>(open: &'a Open, state: &'a Explorer) -> Element<'a, Message> {
+    let hover = open
+        .hover
+        .map(|index| iced_ribbon::widget::Target::MenuItem(index as u32));
+    let ribbon_theme = ribbon_theme(state);
+    iced_ribbon::menu::host(
+        iced_ribbon::menu::Menu {
+            entries: shared_entries(&open.entries),
+            open_path: Vec::new(),
+            hover,
+            origin: Point::new(open.x, open.y),
+            metrics: shared_metrics(state),
+            theme: iced_ribbon::menu::MenuTheme::from_ribbon(&ribbon_theme),
+            ribbon_theme,
         },
-    );
-    iced::widget::stack![
-        Shield {
-            on_press: Message::CloseMenu,
-            click_through: cfg.settings.menu_click_through.0,
-        }
-        .boxed(),
-        menu
-    ]
-    .boxed()
-}
-
-/// Modal shield under an open menu: captures all mouse/touch events so
-/// the UI behind the menu stays inert; a press closes the menu. With
-/// `menu_click_through` a press is NOT captured: it closes the menu and
-/// also reaches the items behind it (one click dismisses AND activates,
-/// Windows behavior).
-impl iced::advanced::widget::Meta for Shield {}
-
-struct Shield {
-    on_press: Message,
-    click_through: bool,
-}
-
-impl Widget<Message, iced::Theme, iced::Renderer> for Shield {
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fill)
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        _renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) {
-        tree.size = limits.resolve(Length::Fill, Length::Fill, Size::ZERO);
-    }
-
-    fn draw(
-        &self,
-        _tree: &Tree,
-        _renderer: &mut iced::Renderer,
-        _theme: &iced::Theme,
-        _style: &renderer::Style,
-        _layout: Layout,
-        _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-    ) {
-    }
-
-    fn update(
-        &mut self,
-        _tree: &mut Tree,
-        event: &iced::Event,
-        _layout: Layout,
-        _cursor: mouse::Cursor,
-        _renderer: &iced::Renderer,
-        shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
-    ) {
-        match event {
-            iced::Event::Mouse(mouse::Event::ButtonPressed(_))
-            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
-                // the menu above runs first and captures its own presses
-                if !shell.is_event_captured() {
-                    shell.publish(self.on_press.clone());
-                }
-                // click-through: the press continues to the items behind
-                // the menu; otherwise the shield swallows it
-                if !self.click_through {
-                    shell.capture_event();
-                }
-            }
-            iced::Event::Mouse(_) | iced::Event::Touch(_) => {
-                shell.capture_event();
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Menu host for ui.rs: a zero-size widget at the view root whose
-/// `overlay()` floats the menu as an INDEPENDENT LAYER (menu.yaml
-/// `layout.popup: true` — experimental; the runtime may not re-query
-/// overlays right after the menu opens). Overlays get events before the
-/// whole base UI, so the menu is modal by construction.
-pub fn host<'a>(open: &'a Open, cfg: &'a MenuCfg, skin: skin::Skin) -> Element<'a, Message> {
-    MenuHost { open, cfg, skin }.boxed()
-}
-
-struct MenuHost<'a> {
-    open: &'a Open,
-    cfg: &'a MenuCfg,
-    skin: skin::Skin,
-}
-
-/// Host state: the widget tree of the menu content.
-struct MenuHostState {
-    tree: Tree,
-}
-
-impl Default for MenuHostState {
-    fn default() -> Self {
-        Self { tree: Tree::empty() }
-    }
-}
-
-impl iced::advanced::widget::Meta for MenuHost<'_> {}
-
-impl<'a> Widget<Message, iced::Theme, iced::Renderer> for MenuHost<'a> {
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(0.0), Length::Fixed(0.0))
-    }
-
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<MenuHostState>()
-    }
-
-    fn state(&self) -> tree::State {
-        tree::State::new(MenuHostState::default())
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        _renderer: &iced::Renderer,
-        _limits: &layout::Limits,
-    ) {
-        tree.size = Size::ZERO;
-    }
-
-    fn draw(
-        &self,
-        _tree: &Tree,
-        _renderer: &mut iced::Renderer,
-        _theme: &iced::Theme,
-        _style: &renderer::Style,
-        _layout: Layout,
-        _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-    ) {
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        _layout: Layout,
-        renderer: &iced::Renderer,
-        _viewport: &Rectangle,
-        _translation: Vector,
-        window: Size,
-    ) -> Vec<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        let state = tree.state.downcast_mut::<MenuHostState>();
-        // lay the menu out now (overlays self-position): the content
-        // size is known from its tree after layout
-        let mut content = view(self.open, self.cfg, self.skin);
-        state.tree.diff(&mut content);
-        content.layout(
-            &mut state.tree,
-            renderer,
-            &layout::Limits::new(Size::ZERO, window),
-        );
-        let size = state.tree.size;
-        // anchor = left-top corner; flip to the right and/or bottom
-        // corner when the menu would leave the window
-        let (x, y) = (self.open.x, self.open.y);
-        let tx = if x + size.width > window.width - 4.0 { x - size.width } else { x };
-        let ty = if y + size.height > window.height - 4.0 { y - size.height } else { y };
-        let menu_layout = Layout::new(size).move_to(Point::new(tx.max(0.0), ty.max(0.0)));
-        vec![overlay::Element::new(Box::new(MenuOverlay {
-            content,
-            tree: &mut state.tree,
-            layout: menu_layout,
-            window,
-            click_through: self.cfg.settings.menu_click_through.0,
-        }))]
-    }
-}
-
-/// The menu overlay: hosts the menu widget tree at the anchor point and
-/// captures all pointer events (modal); `click_through` lets a
-/// dismiss-press reach the UI behind the menu (see `Shield`).
-struct MenuOverlay<'a> {
-    content: Element<'a, Message>,
-    tree: &'a mut Tree,
-    layout: Layout,
-    window: Size,
-    click_through: bool,
-}
-
-impl<'a> overlay::Overlay<Message, iced::Theme, iced::Renderer> for MenuOverlay<'a> {
-    fn draw(
-        &self,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &renderer::Style,
-        cursor: mouse::Cursor,
-    ) {
-        renderer.with_layer(self.layout.bounds(), |renderer| {
-            self.content.draw(
-                self.tree,
-                renderer,
-                theme,
-                style,
-                self.layout,
-                cursor,
-                &Rectangle::with_size(self.window),
-            );
-        });
-    }
-
-    fn update(
-        &mut self,
-        event: &iced::Event,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        shell: &mut Shell<'_, Message>,
-    ) {
-        self.content.update(
-            self.tree,
-            event,
-            self.layout,
-            cursor,
-            renderer,
-            shell,
-            &Rectangle::with_size(self.window),
-        );
-        // modal: no pointer event reaches the UI behind the menu
-        match event {
-            iced::Event::Mouse(mouse::Event::ButtonPressed(_))
-            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
-                if !shell.is_event_captured() {
-                    shell.publish(Message::CloseMenu);
-                }
-                // click-through: the press continues to the UI behind
-                if !self.click_through {
-                    shell.capture_event();
-                }
-            }
-            iced::Event::Mouse(_) | iced::Event::Touch(_) => {
-                shell.capture_event();
-            }
-            // keyboard passes through (Escape closes via handle_key)
-            _ => {}
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        self.content.mouse_interaction(
-            self.tree,
-            self.layout,
-            cursor,
-            &Rectangle::with_size(self.window),
-            renderer,
-        )
-    }
+        crate::fonts::primary(),
+        menu_event,
+        state.menu_cfg.settings.menu_click_through.0,
+    )
 }

@@ -1,0 +1,15 @@
+[package]
+name = "iced-ribbon"
+version = "0.1.0"
+edition = "2024"
+description = "Windows Ribbon Framework-style widgets for iced"
+license = "MIT"
+
+[dependencies]
+iced = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_yaml = { package = "yaml_serde", version = "0.10" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+resvg = { version = "0.48", default-features = false, features = ["raster-images"] }

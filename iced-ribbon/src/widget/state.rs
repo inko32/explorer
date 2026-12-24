@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use iced::Point;
 
-use crate::ribbon::prop::FontToggle;
+use crate::prop::FontToggle;
 
 /// Semantic hit target of a scene node.
 #[derive(Debug, Clone, PartialEq)]
@@ -146,7 +146,10 @@ pub struct EditState {
 /// Mutable widget state stored in the iced widget tree.
 pub struct State {
     /// Last laid-out scene (widget-local coordinates).
-    pub scene: Option<crate::ribbon::widget::scene::Scene>,
+    pub scene: Option<crate::widget::scene::Scene>,
+    /// Last laid-out ribbon width (used to derive overflow groups in a
+    /// detached native popup session).
+    pub ribbon_width: f32,
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     /// Set when a press closes a tab's own minimized popup: the
@@ -169,6 +172,8 @@ pub struct State {
     /// Rect of the element the tooltip belongs to (window coordinates).
     pub tooltip_anchor: Option<iced::Rectangle>,
     pub popup: Option<Popup>,
+    /// Application-configured double-click/preview interval.
+    pub double_click_ms: u64,
     /// Fade-out clock for the popup while the ribbon is inert
     /// (unfocused window; theme.yaml `fade_ms`).
     pub popup_fade_start: Option<Instant>,
@@ -215,6 +220,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             scene: None,
+            ribbon_width: 800.0,
             hover: None,
             pressed: None,
             hover_since: None,
@@ -225,6 +231,7 @@ impl Default for State {
             tooltip: None,
             tooltip_anchor: None,
             popup: None,
+            double_click_ms: 400,
             popup_fade_start: None,
             popup_bounds: None,
             edit: None,

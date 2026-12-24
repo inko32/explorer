@@ -168,14 +168,8 @@ impl Explorer {
         if open.bar.is_some() {
             return;
         }
-        let skin = if self.dark {
-            crate::ui_common::skin::dark()
-        } else {
-            crate::ui_common::skin::light()
-        };
         let painted = self.scale_dpi();
-        let Some(visual) = crate::menu::paint_popup(open, &self.menu_cfg, skin, painted)
-        else {
+        let Some(visual) = crate::menu::paint_popup(open, self, painted) else {
             return;
         };
         // unit chain: the popup buffer is painted at `painted`
@@ -193,7 +187,7 @@ impl Explorer {
         } else {
             painted
         };
-        wl.open_popup(painted, system, visual);
+        wl.open_popup(painted, system, crate::popup_wayland::PopupAnchor::Pointer, visual);
         self.menu_popup = true;
     }
 
@@ -205,14 +199,7 @@ impl Explorer {
         let (Some(wl), Some(open)) = (&self.dnd_wl, &self.menu) else {
             return;
         };
-        let skin = if self.dark {
-            crate::ui_common::skin::dark()
-        } else {
-            crate::ui_common::skin::light()
-        };
-        if let Some(visual) =
-            crate::menu::paint_popup(open, &self.menu_cfg, skin, self.scale_dpi())
-        {
+        if let Some(visual) = crate::menu::paint_popup(open, self, self.scale_dpi()) {
             wl.update_popup(visual);
         }
     }
