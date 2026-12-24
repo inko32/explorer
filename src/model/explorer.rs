@@ -1982,7 +1982,7 @@ impl Explorer {
                         for p in images {
                             let img = image::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
                             let img = if cw { img.rotate90() } else { img.rotate270() };
-                            img.save(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                            encode_image(&img, &p)?;
                         }
                         Ok(())
                     },
@@ -2643,6 +2643,68 @@ impl Explorer {
                 task
             }
         }
+    }
+}
+
+/// Re-encode a rotated image with the codec matching its extension.
+/// `DynamicImage::save` dispatches over every format compiled into the
+/// `image` crate — resvg pulls it with default features (avif, exr,
+/// tiff, ...), so the generic save statically drags ~2 MiB of unused
+/// encoders (rav1e et al.) into the binary. Explicit codecs keep the
+/// rotate feature limited to the formats the app actually supports.
+fn encode_image(img: &image::DynamicImage, path: &Path) -> Result<(), String> {
+    use image::codecs::{bmp::BmpEncoder, gif::GifEncoder, jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let err = |e: image::ImageError| format!("{}: {e}", path.display());
+    let (w, h) = (img.width(), img.height());
+    // jpeg/gif/webp/bmp are 8-bit only: convert 16-bit/float sources down
+    match ext.as_str() {
+        "jpg" | "jpeg" => {
+            let (buf, color) = if img.color().has_color() {
+                (img.to_rgb8().into_raw(), ExtendedColorType::Rgb8)
+            } else {
+                (img.to_luma8().into_raw(), ExtendedColorType::L8)
+            };
+            JpegEncoder::new(&mut f).encode(&buf, w, h, color).map_err(err)
+        }
+        // png keeps the source layout (incl. alpha and 16-bit channel)
+        "png" => PngEncoder::new(&mut f).write_image(img.as_bytes(), w, h, img.color().into()).map_err(err),
+        "webp" => {
+            let color = img.color();
+            let (buf, color) = if color.has_alpha() {
+                (img.to_rgba8().into_raw(), ExtendedColorType::Rgba8)
+            } else if color.has_color() {
+                (img.to_rgb8().into_raw(), ExtendedColorType::Rgb8)
+            } else {
+                (img.to_luma8().into_raw(), ExtendedColorType::L8)
+            };
+            WebPEncoder::new_lossless(&mut f).encode(&buf, w, h, color).map_err(err)
+        }
+        "gif" => {
+            let (buf, color) = if img.color().has_alpha() {
+                (img.to_rgba8().into_raw(), ExtendedColorType::Rgba8)
+            } else {
+                (img.to_rgb8().into_raw(), ExtendedColorType::Rgb8)
+            };
+            GifEncoder::new(&mut f).encode(&buf, w, h, color).map_err(err)
+        }
+        "bmp" => {
+            let (buf, color) = if img.color().has_alpha() {
+                (img.to_rgba8().into_raw(), ExtendedColorType::Rgba8)
+            } else if img.color().has_color() {
+                (img.to_rgb8().into_raw(), ExtendedColorType::Rgb8)
+            } else {
+                (img.to_luma8().into_raw(), ExtendedColorType::L8)
+            };
+            BmpEncoder::new(&mut f).encode(&buf, w, h, color).map_err(err)
+        }
+        _ => Err(format!("{}: rotation is not supported for this format", path.display())),
     }
 }
 
