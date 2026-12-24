@@ -262,23 +262,6 @@ impl Explorer {
         }
     }
 
-    /// Run a shell script via `sh -c` (`{cwd}`/`{selection}`
-    /// placeholders expanded first).
-    pub(crate) fn run_shell(&mut self, script: String) -> Task<Message> {
-        let expanded = self.expand_placeholders(&script);
-        match std::process::Command::new("sh")
-            .arg("-c")
-            .arg(expanded)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(_) => {}
-            Err(e) => self.status = format!("shell: {e}"),
-        }
-        Task::none()
-    }
-
     /// The context the ribbon commanding layer evaluates against:
     /// contextual-tab availability + enablement rules.
     pub fn context(&self) -> crate::ribbon::Context {

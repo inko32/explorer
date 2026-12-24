@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use iced::Widget as _;
-use iced::widget::{column, container, mouse_area, row, scrollable, text, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
 use iced::{Color, Element, Length};
 
 use crate::model::{Explorer, Message, NavSection};
@@ -185,14 +185,35 @@ fn tree_item(
         Some(expanded) => {
             let icon_name = if expanded { "chevron_down" } else { "chevron_right" };
             let path = navigate.clone();
-            let a: Element<Message> = container(icon(icon_name, m.arrow, skin))
+            // a real button: the chevron gets its own hover/press
+            // chrome (the breadcrumb pattern) instead of the bare row
+            // tint, so a collapsed node reads as expandable
+            let a = button(icon(icon_name, m.arrow, skin))
                 .width(Length::Fixed(m.indent))
-                .center_x(Length::Fixed(m.indent))
-                .boxed();
+                .height(Length::Fixed(m.height))
+                .padding(0)
+                .style(move |_t: &iced::Theme, status: button::Status| button::Style {
+                    background: match status {
+                        button::Status::Hovered => Some(skin.nav_hover.into()),
+                        button::Status::Pressed => Some(skin.pressed.into()),
+                        _ => None,
+                    },
+                    text_color: skin.text,
+                    border: match status {
+                        button::Status::Hovered | button::Status::Pressed => iced::Border {
+                            color: skin.nav_hover_border,
+                            width: crate::theme::border_w(1.0),
+                            radius: 0.0.into(),
+                        },
+                        _ => Default::default(),
+                    },
+                    shadow: Default::default(),
+                    snap: true,
+                });
             // the arrow toggles the node, it does not navigate to it
             match path {
-                Some(p) => mouse_area(a).on_press(Message::NavToggle(p)).boxed(),
-                None => a,
+                Some(p) => a.on_press(Message::NavToggle(p)).boxed(),
+                None => a.boxed(),
             }
         }
         None => Space::new().width(Length::Fixed(m.indent)).boxed(),
