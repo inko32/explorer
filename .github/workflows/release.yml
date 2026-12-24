@@ -96,7 +96,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential curl ca-certificates pkg-config clang lld llvm qemu-user-static
+            build-essential curl ca-certificates pkg-config clang lld llvm qemu-user-binfmt
 
       - name: Build AArch64 musl binary (Wayland + X11)
         run: make dist-arm64 FEATURES=x11

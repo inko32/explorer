@@ -476,7 +476,7 @@ dist-wine: build-wine setup-7z-dll setup-upx
 # Same no-root pattern as the Windows block: bootstraps an official Alpine
 # Linux aarch64 minirootfs (SHA256-pinned) into tmpfs and installs the
 # musl/glib/wayland headers + gcc runtime via the rootfs's own apk (run
-# through qemu-aarch64-static). Host clang + lld cross-link against it.
+# through qemu-aarch64 or qemu-aarch64-static). Host clang + lld cross-link against it.
 #
 # IMPORTANT: links musl DYNAMICALLY (-crt-static). Rust's musl default is
 # static, which cannot dlopen — fatal for Wayland/EGL/X11/GIO modules and
@@ -493,6 +493,11 @@ ARM64_WRAP    := $(TMPROOT)/aarch64-tools/aarch64-musl-clang
 ARM64_FONTCONF := $(TMPROOT)/aarch64-tools/fonts.conf
 ARM64_BIN     := $(CARGO_TARGET_DIR)/$(TARGET_ARM64)/release/$(BIN)
 ARM64_APK_PKGS := musl-dev glib-dev wayland-dev libxkbcommon-dev libffi-dev zlib-dev gcc
+
+# Ubuntu 26.04 dropped the qemu-user-static package; qemu-user ships the
+# same emulator as plain qemu-aarch64, which works for explicit -L runs
+# (static linking only matters for binfmt_misc registration).
+QEMU_AARCH64 ?= $(shell command -v qemu-aarch64-static 2>/dev/null || command -v qemu-aarch64 2>/dev/null)
 
 ARM64_CROSS_ENV := \
 	PKG_CONFIG_SYSROOT_DIR=$(ARM64_ROOTFS) \
@@ -531,10 +536,11 @@ setup-arm64-sysroot:
 		printf 'https://dl-cdn.alpinelinux.org/alpine/$(ALPINE_SERIES)/main\nhttps://dl-cdn.alpinelinux.org/alpine/$(ALPINE_SERIES)/community\n' > $(ARM64_ROOTFS)/etc/apk/repositories; \
 	fi
 	@if [ ! -f $(ARM64_ROOTFS)/usr/lib/pkgconfig/xkbcommon.pc ]; then \
+		[ -n "$(QEMU_AARCH64)" ] || { echo "==> ERROR: qemu-aarch64 not found (install qemu-user)"; exit 1; }; \
 		LD_LIBRARY_PATH=$(ARM64_ROOTFS)/lib:$(ARM64_ROOTFS)/usr/lib \
-			qemu-aarch64-static -L $(ARM64_ROOTFS) $(ARM64_ROOTFS)/sbin/apk update; \
+			$(QEMU_AARCH64) -L $(ARM64_ROOTFS) $(ARM64_ROOTFS)/sbin/apk update; \
 		LD_LIBRARY_PATH=$(ARM64_ROOTFS)/lib:$(ARM64_ROOTFS)/usr/lib \
-			qemu-aarch64-static -L $(ARM64_ROOTFS) $(ARM64_ROOTFS)/sbin/apk add --no-scripts $(ARM64_APK_PKGS); \
+			$(QEMU_AARCH64) -L $(ARM64_ROOTFS) $(ARM64_ROOTFS)/sbin/apk add --no-scripts $(ARM64_APK_PKGS); \
 	fi
 	@mkdir -p $(dir $(ARM64_WRAP))
 	@{ echo '#!/bin/sh'; \
