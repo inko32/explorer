@@ -41,6 +41,10 @@ mod navigation;
 mod pane;
 mod props_window;
 #[cfg(unix)]
+#[path = "popup_wayland.rs"]
+mod popup_wayland;
+#[cfg(not(unix))]
+#[path = "popup_wayland_stub.rs"]
 mod popup_wayland;
 #[cfg(unix)]
 mod raw_handle_wayland;
