@@ -334,7 +334,7 @@ fn crumb_group(
             .style(move |_t, _| crumb_btn(skin, text_hovered, grey))
             .on_press(Message::Navigate(prefix.to_path_buf()))
             .boxed();
-        // every crumb segment is a drop target (§4.2)
+        // every crumb segment is a drop target
         let el = crate::dnd::drop_zone(el, crate::dnd::DropTarget::Breadcrumb(prefix.to_path_buf()));
         mouse_area(el)
             .on_enter(Message::CrumbHoverEnter {
@@ -523,7 +523,7 @@ pub(crate) fn address_bar<'a>(
     for (i, seg) in segs.iter().enumerate() {
         let is_last = i == last;
         let prefix = prefix_of(&state.cwd, i);
-        // §5.1 drag & drop feedback: this crumb is the current target
+        // drag & drop feedback: this crumb is the current target
         let targeted = state.drop_targeted(&prefix);
         // a proper ancestor always holds the next segment; only the
         // last crumb's arrow is conditional (subfolders of cwd)
@@ -654,7 +654,9 @@ pub(crate) fn address_bar<'a>(
     // 18px search button (12px magnifier), 5px right. Edit mode turns
     // the hint text into a text input and the border blue (like the
     // address bar); the buffer survives edit mode (like Win8) ----
-    let search_btn = button(icon("search", 12.0, skin))
+    // while results show, the magnifier becomes an X that closes them
+    let showing_results = state.search.is_some();
+    let search_btn = button(icon(if showing_results { "close" } else { "search" }, 12.0, skin))
         .width(Length::Fixed(RIGHT_LIST))
         .height(Length::Fixed(RIGHT_LIST))
         .padding(0)
@@ -665,7 +667,9 @@ pub(crate) fn address_bar<'a>(
             shadow: Default::default(),
             snap: true,
         })
-        .on_press(if state.search_active {
+        .on_press(if showing_results {
+            Message::StopSearch
+        } else if state.search_active {
             Message::SearchSubmit
         } else {
             Message::SearchEditStart

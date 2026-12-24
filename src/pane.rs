@@ -41,6 +41,7 @@ pub enum Mode {
 }
 
 /// Cached preview payload for the selected entry.
+#[derive(Debug, Clone)]
 pub enum Content {
     /// No selection / unsupported type / read error.
     None,

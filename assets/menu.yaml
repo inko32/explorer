@@ -53,6 +53,15 @@ commands:
   refresh:         { label: Refresh, shortcut: F5, icon: refresh }
   open_new_window: { label: Open in new window }
   extract_here:    { label: Extract here }
+  delete_permanent: { label: Delete permanently, shortcut: Shift+Del }
+  copy_path:       { label: Copy as path, shortcut: Ctrl+Shift+C }
+  open_terminal:   { label: Open in Terminal }
+  compress_zip:    { label: Compress to ZIP file }
+  new_text_file:   { label: New text document }
+  pin:             { label: Pin to Quick access }
+  unpin:           { label: Unpin from Quick access }
+  hide:            { label: Hide / unhide }
+  undo:            { label: Undo, shortcut: Ctrl+Z }
 
 # Menu definitions. Item fields: command, label, shortcut, icon, bold,
 # files/dirs (default true — what the command supports; items that
@@ -68,20 +77,31 @@ menus:
     - separator: true
     - { command: cut }
     - { command: copy }
+    - { command: copy_path }
     - separator: true
     - { command: delete }
+    - { command: delete_permanent }
     - { command: rename, single: true }
+    - separator: true
+    - { command: compress_zip }
+    - { command: pin, files: false, single: true }
+    - { command: hide }
     - separator: true
     - { command: open_with, dirs: false }
     - { command: properties }
   # right-click on empty folder space
   background:
     - { command: new_folder }
+    - { command: new_text_file }
     - separator: true
     - { command: paste }
     - { command: select_all }
     - separator: true
     - { command: refresh }
+    - { command: open_terminal }
+    - { command: copy_path }
+    - { command: undo }
+    - { command: pin }
     - { command: properties }
   # right-click while browsing inside an archive (selection or
   # background): the archive is read-only
@@ -95,6 +115,8 @@ menus:
     - { command: open, bold: true }
     - { command: open_new_window }
     - separator: true
+    - { command: pin }
+    - { command: unpin }
     - { command: properties }
 
 # §3.3 file-type groups: names are stable and arbitrary. Group items

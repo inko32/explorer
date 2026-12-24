@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 /// Extensions we treat as navigable archives (7z's format list, archives only).
 pub const ARCHIVE_EXTS: &[&str] = &[
     "7z", "zip", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "tzst",
-    "cab", "iso", "arj", "lzh", "lha", "uue", "xxe", "b64", "ar", "cpio", "deb", "rpm",
+    // (text encodings like uue/xxe/b64 are left out: too many false hits)
+    "cab", "iso", "arj", "lzh", "lha", "ar", "cpio", "deb", "rpm",
     "squashfs", "wim", "swm", "esd", "fat", "ntfs", "dmg", "hfs", "lzma", "lz4", "z", "taz",
 ];
 
@@ -42,6 +43,11 @@ pub trait ArchiveBackend: Send + Sync {
     fn can_open(&self, path: &Path) -> bool;
     /// All entries of the archive (flat, full inner paths).
     fn list(&self, archive: &Path) -> Result<Vec<ArchiveItem>, FsError>;
+    /// Extract `members` (raw names as listed) into `dst`, keeping their
+    /// inner paths. Backends that cannot extract keep the default.
+    fn extract(&self, _archive: &Path, _members: &[String], _dst: &Path) -> Result<(), FsError> {
+        Err(FsError(format!("the {} backend cannot extract", self.name())))
+    }
 }
 
 /// Backend registry, ordered (overridable via `EXPLORER_ARCHIVE_ORDER`,
@@ -54,7 +60,7 @@ fn registry() -> &'static [Box<dyn ArchiveBackend>] {
             Box::new(tar::TarCli),
             Box::new(cli::SevenZipCli),
         ];
-        if let Ok(order) = std::env::var("EXPLORER_ARCHIVE_ORDER") {
+        if let Some(order) = crate::debug::archive_order() {
             let wanted: Vec<&str> = order.split(',').map(str::trim).collect();
             all.sort_by_key(|b| {
                 wanted.iter().position(|w| *w == b.name()).unwrap_or(usize::MAX)
@@ -77,14 +83,22 @@ pub(crate) fn ext_of(path: &Path) -> Option<String> {
 }
 
 /// Split a path into (archive_path, inner_path). The archive is the longest
-/// prefix with an archive extension; inner uses '/' separators.
+/// prefix with an archive extension that is a regular *file* on disk (a
+/// folder named "backup.zip" is a folder); inner uses '/' separators.
 /// Returns None if no archive prefix exists.
 pub fn resolve(path: &Path) -> Option<(PathBuf, String)> {
+    resolve_with(path, |p| std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false))
+}
+
+/// [`resolve`] with an injectable "is a regular file" test (unit tests
+/// resolve paths that do not exist on disk).
+fn resolve_with(path: &Path, is_file: impl Fn(&Path) -> bool) -> Option<(PathBuf, String)> {
     let comps: Vec<_> = path.components().collect();
     let mut archive_end = None;
     for i in 1..=comps.len() {
         let prefix: PathBuf = comps[..i].iter().collect();
-        if is_archive_path(&prefix) {
+        // extension test first: the stat only runs for archive-looking names
+        if is_archive_path(&prefix) && is_file(&prefix) {
             archive_end = Some(i);
         }
     }
@@ -103,8 +117,197 @@ pub fn resolve(path: &Path) -> Option<(PathBuf, String)> {
 /// List the immediate children of `inner` inside `archive`, via the first
 /// backend that claims the file and succeeds.
 pub fn list(archive: &Path, inner: &str) -> Result<Vec<Entry>, FsError> {
-    let items = list_items(archive)?;
-    Ok(children(items, archive, inner))
+    let items = cached_items(archive)?;
+    Ok(children(&items, archive, inner))
+}
+
+/// Parsed listings of recently opened archives, keyed by path and
+/// validated by (mtime, size): `is_dir` and every folder step inside an
+/// archive would otherwise re-run 7z/tar on the whole file.
+type CacheEntry = (PathBuf, Option<std::time::SystemTime>, u64, std::sync::Arc<Vec<ArchiveItem>>);
+const CACHE_CAP: usize = 8;
+
+fn cached_items(archive: &Path) -> Result<std::sync::Arc<Vec<ArchiveItem>>, FsError> {
+    static CACHE: std::sync::Mutex<Vec<CacheEntry>> = std::sync::Mutex::new(Vec::new());
+    let meta = std::fs::metadata(archive)?;
+    let (mtime, len) = (meta.modified().ok(), meta.len());
+    if let Ok(cache) = CACHE.lock()
+        && let Some((_, _, _, items)) =
+            cache.iter().find(|(p, m, l, _)| p == archive && *m == mtime && *l == len)
+    {
+        return Ok(items.clone());
+    }
+    let items = std::sync::Arc::new(list_items(archive)?);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|(p, ..)| p != archive);
+        if cache.len() >= CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push((archive.to_path_buf(), mtime, len, items.clone()));
+    }
+    Ok(items)
+}
+
+/// Members passed on one extract command line at most; beyond that the
+/// whole archive is extracted (command-line length limits).
+const MAX_MEMBERS: usize = 1000;
+
+/// Extract the entry `inner` ("" = everything) of `archive` into `dst`
+/// (created if missing). The entry keeps its inner path below `dst`, so
+/// "a/b" ends up at `dst/a/b`. Returns that path.
+pub fn extract(archive: &Path, inner: &str, dst: &Path) -> Result<PathBuf, FsError> {
+    let items = cached_items(archive)?;
+    let prefix = format!("{inner}/");
+    let mut members: Vec<String> = items
+        .iter()
+        .filter(|i| {
+            let rel = i.path.trim_start_matches("./").trim_end_matches('/');
+            inner.is_empty() || rel == inner || rel.starts_with(&prefix)
+        })
+        .map(|i| i.path.clone())
+        .collect();
+    if inner.is_empty() || members.len() > MAX_MEMBERS {
+        members.clear(); // = everything
+    } else if members.is_empty() {
+        return Err(FsError(format!("{inner} is not in {}", archive.display())));
+    }
+    // every name that will be written must stay below `dst`; when the
+    // whole archive is extracted that is every item
+    let written: Vec<&str> = if members.is_empty() {
+        items.iter().map(|i| i.path.as_str()).collect()
+    } else {
+        members.iter().map(String::as_str).collect()
+    };
+    if let Some(bad) = written.iter().find(|p| !is_safe_member(p)) {
+        return Err(FsError(format!("refusing to extract unsafe path {bad:?}")));
+    }
+    std::fs::create_dir_all(dst)?;
+    let mut last_err = None;
+    for b in registry() {
+        if !b.can_open(archive) {
+            continue;
+        }
+        match b.extract(archive, &members, dst) {
+            Ok(()) => {
+                check_links_contained(dst, dst)?;
+                return Ok(if inner.is_empty() { dst.to_path_buf() } else { dst.join(inner) });
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| FsError("no archive backend can extract this file".into())))
+}
+
+/// A member name is safe when it is relative and never climbs: no root,
+/// no drive prefix, no ".." component (either separator).
+fn is_safe_member(name: &str) -> bool {
+    let n = name.trim_start_matches("./");
+    if n.starts_with('/') || n.starts_with('\\') || n.as_bytes().get(1) == Some(&b':') {
+        return false;
+    }
+    !n.split(['/', '\\']).any(|c| c == "..")
+}
+
+/// Fail if any symlink below `dir` points outside `root` (a crafted
+/// archive can plant "x -> /etc" and then write "x/passwd" through it;
+/// the caller discards the whole extraction on error).
+fn check_links_contained(root: &Path, dir: &Path) -> Result<(), FsError> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            let target = std::fs::read_link(&path)?;
+            let resolved = normalize(&path.parent().unwrap_or(root).join(&target));
+            if target.is_absolute() || !resolved.starts_with(root) {
+                return Err(FsError(format!(
+                    "archive link {} points outside the destination",
+                    path.strip_prefix(root).unwrap_or(&path).display()
+                )));
+            }
+        } else if ft.is_dir() {
+            check_links_contained(root, &path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Lexical normalization ("a/b/../c" -> "a/c"); no filesystem access.
+fn normalize(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Archive formats [`compress`] can write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Zip,
+    SevenZ,
+    TarXz,
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Zip => "zip",
+            Format::SevenZ => "7z",
+            Format::TarXz => "tar.xz",
+        }
+    }
+}
+
+/// Pack `sources` into the new archive `dst`. Items are stored relative
+/// to their deepest common folder, so siblings keep bare names and
+/// search results from several folders keep the folders between.
+pub fn compress(format: Format, sources: &[PathBuf], dst: &Path) -> Result<(), FsError> {
+    let parent = common_parent(sources).ok_or_else(|| FsError("nothing to compress".into()))?;
+    let names: Vec<&Path> = sources.iter().filter_map(|p| p.strip_prefix(&parent).ok()).collect();
+    let mut cmd = match format {
+        Format::Zip | Format::SevenZ => {
+            let mut c = std::process::Command::new("7z");
+            c.arg("a").arg(if format == Format::Zip { "-tzip" } else { "-t7z" }).arg("--").arg(dst);
+            c
+        }
+        Format::TarXz => {
+            let mut c = std::process::Command::new("tar");
+            c.arg("-cJf").arg(dst).arg("--");
+            c
+        }
+    };
+    let out = cmd
+        .args(&names)
+        .current_dir(&parent)
+        .output()
+        .map_err(|e| FsError(format!("{}: {e}", if format == Format::TarXz { "tar" } else { "7z" })))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(dst);
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(FsError(err.trim().lines().last().unwrap_or("compression failed").to_string()));
+    }
+    Ok(())
+}
+
+/// The deepest folder containing every path (None for no paths).
+fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut common = paths.first()?.parent()?.to_path_buf();
+    for p in &paths[1..] {
+        while !p.starts_with(&common) {
+            if !common.pop() {
+                return None;
+            }
+        }
+    }
+    Some(common)
 }
 
 /// True if `path` points at a directory inside an archive (or an archive root).
@@ -148,13 +351,13 @@ fn list_items(archive: &Path) -> Result<Vec<ArchiveItem>, FsError> {
 }
 
 fn tracing_backend(name: &str) {
-    if std::env::var_os("EXPLORER_DEBUG").is_some() {
+    if crate::debug::trace() {
         eprintln!("[archive] backend: {name}");
     }
 }
 
 /// Turn a flat item list into the immediate children of `inner`.
-fn children(items: Vec<ArchiveItem>, archive: &Path, inner: &str) -> Vec<Entry> {
+fn children(items: &[ArchiveItem], archive: &Path, inner: &str) -> Vec<Entry> {
     let prefix = if inner.is_empty() {
         String::new()
     } else {
@@ -211,10 +414,12 @@ mod tests {
 
     #[test]
     fn resolve_picks_longest_archive_prefix() {
-        let (a, inner) = resolve(Path::new("/tmp/x/test.7z/dir/file.txt")).unwrap();
+        let (a, inner) = resolve_with(Path::new("/tmp/x/test.7z/dir/file.txt"), |_| true).unwrap();
         assert_eq!(a, PathBuf::from("/tmp/x/test.7z"));
         assert_eq!(inner, "dir/file.txt");
-        assert!(resolve(Path::new("/tmp/plain/dir")).is_none());
+        assert!(resolve_with(Path::new("/tmp/plain/dir"), |_| true).is_none());
+        // a *folder* named like an archive is just a folder
+        assert!(resolve_with(Path::new("/tmp/x/backup.zip/a"), |_| false).is_none());
     }
 
     /// Integration smoke test: builds real fixtures with the system tools

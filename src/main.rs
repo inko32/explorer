@@ -1,7 +1,10 @@
 //! Explorer — iced. Windows 8 style file explorer for POSIX (Wayland first).
 
 mod border;
-mod commands;
+mod clipboard;
+mod config;
+mod debug;
+mod dialog;
 // Drag & drop core. The UriList/Text/Custom payloads, the native
 // adapter DragSources, the bounds-based registry API and the
 // Open/Import/Run actions are the Phase 1/3 surface — consumed by the
@@ -34,13 +37,9 @@ mod icons;
 mod menu;
 mod model;
 mod nav_pane;
-// TODO(perf): assets/performance.yaml rate caps — superseded by the
-// drag-live cursor gate in the subscription below (idle CursorMoved
-// events never become messages, so there is nothing left to throttle)
-#[allow(dead_code)]
-mod perf;
 mod navigation;
 mod pane;
+mod props_window;
 #[cfg(unix)]
 mod popup_wayland;
 #[cfg(unix)]
@@ -52,12 +51,13 @@ mod ribbon;
 mod scrollbar;
 mod status;
 mod text_metrics;
+mod this_pc;
 mod theme;
 mod ui;
 mod ui_common;
 mod view_step;
 
-use model::{Explorer, FocusDir, Message};
+use model::{Explorer, Message};
 
 /// Fs event stream, taken by `Subscription::run` exactly once.
 pub static FS_STREAM_RX: std::sync::OnceLock<
@@ -95,34 +95,39 @@ fn dnd_stream_builder() -> dnd_wayland::EventReceiver {
         .unwrap_or_else(|| iced::futures::channel::mpsc::unbounded().1)
 }
 
-/// ~60fps tick stream for the Details column reorder's shift
-/// animation. The thread-pool iced executor has no timer (its
-/// `time::every` is an empty module), so a plain std thread + channel
-/// does the interval; the thread exits when the stream is dropped.
-fn reorder_tick_stream() -> impl iced::futures::Stream<Item = ()> {
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
+/// Ticks from a timer thread (the thread-pool executor has no timer).
+/// The async channel never blocks an executor thread; the timer thread
+/// exits on the first send after the stream is dropped.
+fn tick_stream(period: std::time::Duration) -> impl iced::futures::Stream<Item = ()> {
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded::<()>();
     std::thread::spawn(move || loop {
-        if tx.send(()).is_err() {
+        std::thread::sleep(period);
+        if tx.unbounded_send(()).is_err() {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(16));
     });
-    iced::futures::stream::unfold(rx, |rx| async move { rx.recv().ok().map(|_| ((), rx)) })
+    rx
 }
 
-/// 16ms tick stream driving the rubber-band edge auto-scroll: the
-/// subscription gate in `main` activates it only while a marquee drag
-/// is live, so it costs nothing otherwise. A separate recipe from
-/// `reorder_tick_stream` so both can run at once.
+/// 100 ms ticks while a hover tip waits for its delay.
+fn tip_tick_stream() -> impl iced::futures::Stream<Item = ()> {
+    tick_stream(std::time::Duration::from_millis(100))
+}
+
+/// 2 s ticks for the current-folder change check.
+fn watch_tick_stream() -> impl iced::futures::Stream<Item = ()> {
+    tick_stream(std::time::Duration::from_secs(2))
+}
+
+/// ~60 fps ticks for the Details column reorder animation.
+fn reorder_tick_stream() -> impl iced::futures::Stream<Item = ()> {
+    tick_stream(std::time::Duration::from_millis(16))
+}
+
+/// 16 ms ticks for the rubber-band edge auto-scroll (subscribed only
+/// while a marquee drag is live; a separate recipe so both can run).
 fn marquee_tick_stream() -> impl iced::futures::Stream<Item = ()> {
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || loop {
-        if tx.send(()).is_err() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(16));
-    });
-    iced::futures::stream::unfold(rx, |rx| async move { rx.recv().ok().map(|_| ((), rx)) })
+    tick_stream(std::time::Duration::from_millis(16))
 }
 
 fn main() -> iced::Result {
@@ -134,6 +139,7 @@ fn main() -> iced::Result {
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut fileop: Option<String> = None;
+        let mut props: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             match args[i].as_str() {
@@ -152,6 +158,8 @@ fn main() -> iced::Result {
                 v => {
                     if let Some(value) = v.strip_prefix("--fileop=") {
                         fileop = Some(value.to_string());
+                    } else if let Some(value) = v.strip_prefix("--props=") {
+                        props = Some(value.to_string());
                     } else if let Some(value) = v.strip_prefix("--render=") {
                         set_renderer(value);
                     } else if let Some(value) = v.strip_prefix("--dpi=") {
@@ -163,6 +171,9 @@ fn main() -> iced::Result {
         }
         if let Some(payload) = fileop {
             return file_ops_ui::run(&payload);
+        }
+        if let Some(payload) = props {
+            return props_window::run(&payload);
         }
     }
     // Renderer selection (D17): GPU (wgpu) is primary, CPU (vello-cpu) is the
@@ -268,6 +279,13 @@ fn main() -> iced::Result {
         // (see ui_common::cursor_seed). Non-move events always pass.
         let events: iced::Subscription<Message> = if state.drag_live() {
             iced::event::listen().map(Message::Event)
+        } else if state.tip_follow() {
+            // pointer over an item: cursor moves pass too (the info tip
+            // opens at / follows the pointer); other events as when idle
+            iced::event::listen_with(|event, status, _window| {
+                let moved = matches!(event, iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }));
+                (moved || matches!(status, iced::event::Status::Ignored)).then_some(Message::Event(event))
+            })
         } else {
             iced::event::listen_with(|event, status, _window| match status {
                 iced::event::Status::Captured => None,
@@ -297,6 +315,12 @@ fn main() -> iced::Result {
                     .map(|_| Message::ColumnReorderTick),
             );
         }
+        // hover tip delay: ticks only while a tip is pending
+        if state.tip.as_ref().is_some_and(|t| !t.shown) {
+            subs.push(iced::Subscription::run(tip_tick_stream).map(|_| Message::TipTick));
+        }
+        // outside changes to the current folder (cheap mtime check)
+        subs.push(iced::Subscription::run(watch_tick_stream).map(|_| Message::WatchTick));
         // the rubber-band's edge auto-scroll ticks while a marquee
         // drag is live (Explorer::marquee_auto_scroll)
         if state.marquee.is_some() {
@@ -421,12 +445,12 @@ pub const BASE_LOGICAL: (f32, f32) = (1152.0, 720.0);
 
 /// Initial window size: `--size=WxH` if given, else the base.
 fn window_size() -> iced::Size {
-    if let Ok(v) = std::env::var("EXPLORER_SIZE")
-        && let Some((w, h)) = v
-            .split_once('x')
-            .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
-    {
+    if let Some((w, h)) = crate::debug::window_size() {
         return iced::Size::new(w, h);
+    }
+    let s = crate::config::startup();
+    if s.window_w >= 160.0 && s.window_h >= 120.0 {
+        return iced::Size::new(s.window_w, s.window_h);
     }
     iced::Size::new(BASE_LOGICAL.0, BASE_LOGICAL.1)
 }
@@ -462,61 +486,3 @@ fn window_icon() -> Option<iced::window::Icon> {
     iced::window::icon::from_rgba(rgba, SIZE, SIZE).ok()
 }
 
-/// Global keyboard shortcuts (binding table). When an inline rename editor is
-/// open, only Escape reaches the app — everything else belongs to the editor.
-pub fn handle_key(
-    event: iced::Event,
-    renaming: bool,
-    menu_open: bool,
-    address_editing: bool,
-    search_editing: bool,
-) -> Option<Message> {
-    use iced::keyboard::{key::Named, Event as KeyEvent, Key};
-    let iced::Event::Keyboard(KeyEvent::KeyPressed { key, modifiers, .. }) = event else {
-        return None;
-    };
-    if menu_open {
-        return (key == Key::Named(Named::Escape)).then_some(Message::CloseMenu);
-    }
-    if renaming {
-        return (key == Key::Named(Named::Escape)).then_some(Message::CancelRename);
-    }
-    // while the address field is focused the keystrokes belong to it;
-    // only Escape (discard) is handled globally
-    if address_editing {
-        return (key == Key::Named(Named::Escape)).then_some(Message::CancelAddressEdit);
-    }
-    // while the search field is focused the keystrokes belong to it;
-    // only Escape (leave edit mode) is handled globally
-    if search_editing {
-        return (key == Key::Named(Named::Escape)).then_some(Message::CancelSearch);
-    }
-    // the Menu key (near AltGr) opens the context menu for the selection
-    if key == Key::Named(Named::ContextMenu) {
-        return Some(Message::MenuKey);
-    }
-    match key {
-        Key::Named(Named::F2) => Some(Message::RenameSelected),
-        Key::Named(Named::Delete) => Some(Message::DeleteSelection),
-        Key::Named(Named::Backspace) => Some(Message::Up),
-        Key::Named(Named::F5) => Some(Message::Refresh),
-        Key::Named(Named::ArrowLeft) if modifiers.alt() => Some(Message::Back),
-        Key::Named(Named::ArrowRight) if modifiers.alt() => Some(Message::Forward),
-        // the idle selector (keyboard focus rectangle): arrows navigate
-        // it in the folder view, Space selects/deselects its item
-        Key::Named(Named::ArrowUp) => Some(Message::FocusMove(FocusDir::Up)),
-        Key::Named(Named::ArrowDown) => Some(Message::FocusMove(FocusDir::Down)),
-        Key::Named(Named::ArrowLeft) => Some(Message::FocusMove(FocusDir::Left)),
-        Key::Named(Named::ArrowRight) => Some(Message::FocusMove(FocusDir::Right)),
-        Key::Named(Named::Space) => Some(Message::FocusSpace),
-        Key::Character(c) if modifiers.control() => match c.as_str() {
-            "c" => Some(Message::CopySelection),
-            "x" => Some(Message::CutSelection),
-            "v" => Some(Message::Paste),
-            "a" => Some(Message::SelectAll),
-            "n" if modifiers.shift() => Some(Message::NewFolder),
-            _ => None,
-        },
-        _ => None,
-    }
-}

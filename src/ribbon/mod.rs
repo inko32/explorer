@@ -83,7 +83,8 @@ use std::rc::Rc;
 use iced::Widget as _;
 use iced::{Color, Element};
 
-use crate::model::{Explorer, Message, SortBy};
+use crate::fs::archive::Format as ArchiveFormat;
+use crate::model::{Explorer, Kind, Message, SortBy};
 use crate::ribbon::widget::Ribbon as RibbonWidget;
 
 // ---------------------------------------------------------------------------
@@ -153,7 +154,7 @@ pub mod cmd {
     /// View → Options: use the system Breeze icon theme instead of the
     /// embedded explorer pack.
     pub const TOGGLE_ICON_PACK: u32 = 308;
-    /// TEMP: rainbow gradient on the folder-view backdrop rectangle.
+    /// Debug rainbow backdrop.
     pub const TOGGLE_RAINBOW: u32 = 79;
     pub const FOLDER_OPTIONS: u32 = 77;
 
@@ -337,20 +338,108 @@ pub mod cmd {
     pub const MANAGE: u32 = 344;
 }
 
-/// Commands that exist in the markup but have no implementation yet.
-/// Kept enabled=false via [`ExplorerHandler::update_property`].
+/// Commands that exist in the markup but have no implementation yet
+/// (no arm in `ExplorerHandler::execute`). They are reported disabled so
+/// a click is never silently ignored; remove a command from this list
+/// in the same change that adds its `execute` arm.
+/// Contextual tab ids (`CTX_*`) and the `NEW_ITEM` dropdown stay out.
 const ALWAYS_DISABLED: &[u32] = &[
     cmd::EDIT,
     cmd::HISTORY,
     cmd::SHARE_NOBODY,
     cmd::SHARE_EMAIL,
+    cmd::NAV_PANE,
+    cmd::GROUP_BY,
     cmd::SIZE_COLUMNS,
     cmd::TOGGLE_CHECKBOXES,
-    cmd::TOGGLE_EXTENSIONS,
     cmd::FOLDER_OPTIONS,
-    cmd::DRIVE_PROPERTIES,
     cmd::SET_WALLPAPER,
-    cmd::EXTRACT_HERE,
+    cmd::OPEN_TERMINAL_ADMIN,
+    cmd::DELETE_SUDO,
+    cmd::SHOW_RECYCLE_CONFIRM,
+    cmd::EASY_ACCESS,
+    cmd::MAP_DRIVE,
+    cmd::SHARE_ACCESS,
+    cmd::REMOVE_PROPERTIES,
+    cmd::PERMISSION,
+    cmd::GRANT_PERMISSION,
+    cmd::OPEN_NOTEPAD,
+    cmd::OPEN_EXCEL,
+    cmd::OPEN_WORD,
+    cmd::SHARE,
+    cmd::BURN,
+    cmd::FAX,
+    cmd::USER_LIST,
+    cmd::REMOVE_ACCESS,
+    cmd::ADVANCED_SECURITY,
+    cmd::SORT_TAGS,
+    cmd::SORT_CREATED,
+    cmd::SORT_TAKEN,
+    cmd::SORT_DIMENSIONS,
+    cmd::SORT_RATING,
+    cmd::GROUP_NONE,
+    cmd::GROUP_NAME,
+    cmd::GROUP_DATE,
+    cmd::GROUP_TYPE,
+    cmd::GROUP_SIZE,
+    cmd::GROUP_TAGS,
+    cmd::GROUP_RATING,
+    cmd::GROUP_ASC,
+    cmd::GROUP_DESC,
+    cmd::SHOW_TREE_EXPANDER,
+    cmd::CHANGE_FOLDER_OPTIONS,
+    cmd::EXPAND_TO_FOLDER,
+    cmd::SHOW_ALL_FOLDERS,
+    cmd::BITLOCKER,
+    cmd::BITLOCKER_ON,
+    cmd::BITLOCKER_MANAGE,
+    cmd::BITLOCKER_PIN,
+    cmd::OPTIMIZE,
+    cmd::CLEANUP,
+    cmd::FORMAT,
+    cmd::AUTOPLAY,
+    cmd::EJECT,
+    cmd::FINISH_BURNING,
+    cmd::ERASE_DISC,
+    cmd::SLIDE_SHOW,
+    cmd::SEARCH_AGAIN_IN,
+    cmd::SEARCH_PLACES,
+    cmd::SEARCH_INTERNET,
+    cmd::DATE_MODIFIED,
+    cmd::KIND,
+    cmd::SIZE_FILTER,
+    cmd::OTHER_PROPERTIES,
+    cmd::RECENT_SEARCHES,
+    cmd::ADVANCED_OPTIONS,
+    cmd::CHANGE_INDEXED,
+    cmd::INDEX_FILE_CONTENTS,
+    cmd::INDEX_SYSTEM_FILES,
+    cmd::INDEX_COMPRESSED,
+    cmd::SAVE_SEARCH,
+    cmd::ADD_TO_PLAYLIST,
+    cmd::PIN_TASKBAR,
+    cmd::RUN_AS_ADMIN,
+    cmd::RUN_AS_USER,
+    cmd::TROUBLESHOOT,
+    cmd::MOUNT,
+    cmd::NET_PROPERTIES,
+    cmd::NET_OPEN,
+    cmd::REMOTE_DESKTOP,
+    cmd::ADD_DEVICES,
+    cmd::VIEW_PRINTERS,
+    cmd::DEVICE_WEBPAGE,
+    cmd::SEARCH_AD,
+    cmd::NET_SHARING_CENTER,
+    cmd::COMP_RENAME,
+    cmd::ACCESS_MEDIA,
+    cmd::CONNECT_MEDIA,
+    cmd::DISCONNECT_MEDIA,
+    cmd::MAP_NETWORK_DRIVE,
+    cmd::DISCONNECT_DRIVE,
+    cmd::ADD_NETWORK_LOCATION,
+    cmd::UNINSTALL_PROGRAM,
+    cmd::SYSTEM_PROPERTIES,
+    cmd::MANAGE,
 ];
 
 // ---------------------------------------------------------------------------
@@ -467,7 +556,7 @@ pub struct Snapshot {
     pub has_clipboard: bool,
     pub has_items: bool,
     /// Current view step index; the view commands
-    /// light up only when it equals their preset (§5 bullet rule).
+    /// light up only when it equals their preset.
     pub view_index: u8,
     /// The committed view step: during a gallery hover preview
     /// `view_index` is temporarily overridden, but the activated
@@ -479,7 +568,7 @@ pub struct Snapshot {
     pub view_presets: [u8; 8],
     /// The side pane shown right of the folder view (Preview XOR Details).
     pub side_pane: crate::pane::Mode,
-    /// The Details / Large-icons preset indices (folder-view.yaml §5).
+    /// The Details / Large-icons preset indices (folder-view.yaml ).
     pub preset_details: u8,
     pub preset_large: u8,
     pub show_hidden: bool,
@@ -488,12 +577,16 @@ pub struct Snapshot {
     pub self_border: bool,
     pub win8_frame: bool,
     pub win81_frame: bool,
-    /// TEMP: rainbow backdrop toggle state.
     pub rainbow: bool,
     /// Disabled buttons/icons get the gray-scaled-faded style.
     pub disabled_gray: bool,
     /// System icon theme (Breeze) instead of the embedded explorer pack.
     pub breeze_icons: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub show_extensions: bool,
+    pub search_recursive: bool,
+    pub sort_asc: bool,
     pub cwd: PathBuf,
     pub selected_paths: Vec<PathBuf>,
     pub first_selected: Option<usize>,
@@ -531,6 +624,11 @@ impl Explorer {
             rainbow: self.rainbow,
             disabled_gray: self.disabled_gray,
             breeze_icons: self.breeze_icons,
+            can_undo: !self.undo_stack.is_empty(),
+            can_redo: !self.redo_stack.is_empty(),
+            show_extensions: self.settings.show_extensions,
+            search_recursive: self.search_recursive,
+            sort_asc: self.sort_asc,
             cwd: self.cwd.clone(),
             selected_paths: self.selected_paths(),
             first_selected: self.selected.iter().next().copied(),
@@ -605,12 +703,45 @@ impl CommandHandler for ExplorerHandler {
                 }
                 Err(e) => out.push(Message::Status(format!("New window: {e}"))),
             },
-            cmd::OPEN_TERMINAL => {
-                out.push(Message::RunShell("konsole --workdir {cwd}".into()))
+            cmd::OPEN_TERMINAL => out.push(Message::OpenTerminal),
+            cmd::COPY_PATH => out.push(Message::CopyPath),
+            cmd::UNDO => out.push(Message::Undo),
+            cmd::REDO => out.push(Message::Redo),
+            cmd::PROPERTIES | cmd::DRIVE_PROPERTIES | cmd::COMP_PROPERTIES => out.push(Message::Properties),
+            cmd::OPEN_WITH | cmd::CHOOSE_APP => out.push(Message::OpenWith),
+            cmd::PRINT => out.push(Message::Print),
+            cmd::EXTRACT_HERE | cmd::EXTRACT_ALL => out.push(Message::ExtractHere),
+            cmd::COMPRESS | cmd::ZIP => out.push(Message::Compress(ArchiveFormat::Zip)),
+            cmd::SEVEN_Z => out.push(Message::Compress(ArchiveFormat::SevenZ)),
+            cmd::TAR_XZ => out.push(Message::Compress(ArchiveFormat::TarXz)),
+            cmd::NEW_TEXT_FILE => out.push(Message::NewTextFile),
+            cmd::PASTE_SHORTCUT | cmd::PASTE_SYMLINK | cmd::NEW_SHORTCUT | cmd::NEW_SYMLINK => {
+                out.push(Message::PasteLink)
             }
-            cmd::UNDO | cmd::REDO => {
-                out.push(Message::Status("Undo/redo history is not implemented yet".into()))
-            }
+            cmd::HIDE_SELECTED => out.push(Message::HideSelected),
+            cmd::PIN => out.push(Message::Pin(None)),
+            cmd::TOGGLE_EXTENSIONS => out.push(Message::ToggleExtensions),
+            cmd::CLOSE_SEARCH => out.push(Message::CancelSearch),
+            cmd::CURRENT_FOLDER => out.push(Message::SearchRecursive(false)),
+            cmd::ALL_SUBFOLDERS => out.push(Message::SearchRecursive(true)),
+            cmd::CLEAR_SEARCH_HISTORY => out.push(Message::ClearSearchHistory),
+            cmd::OPEN_FILE_LOCATION => out.push(Message::OpenFileLocation),
+            cmd::MAKE_EXECUTABLE => out.push(Message::MakeExecutable),
+            cmd::READ_ONLY => out.push(Message::ToggleReadOnly),
+            cmd::FILTER_ALL => out.push(Message::KindFilter(None)),
+            cmd::FILTER_DOCS => out.push(Message::KindFilter(Some(Kind::Documents))),
+            cmd::FILTER_SHEETS => out.push(Message::KindFilter(Some(Kind::Spreadsheets))),
+            cmd::FILTER_SLIDES => out.push(Message::KindFilter(Some(Kind::Presentations))),
+            cmd::FILTER_IMAGES => out.push(Message::KindFilter(Some(Kind::Images))),
+            cmd::FILTER_VIDEOS => out.push(Message::KindFilter(Some(Kind::Videos))),
+            cmd::FILTER_PDF => out.push(Message::KindFilter(Some(Kind::Pdf))),
+            cmd::CHOOSE_COLUMNS | cmd::ADD_COLUMNS => out.push(Message::ColumnSettingsMenu),
+            cmd::THIS_PC | cmd::COMP_OPEN => out.push(Message::Navigate(PathBuf::from("/"))),
+            cmd::OPEN_SETTINGS => out.push(Message::OpenSettingsFolder),
+            cmd::PLAY | cmd::PLAY_ALL => out.push(Message::PlaySelection),
+            cmd::ROTATE_LEFT => out.push(Message::Rotate(false)),
+            cmd::ROTATE_RIGHT => out.push(Message::Rotate(true)),
+            cmd::ABOUT => out.push(Message::Status(format!("explorer {}", env!("CARGO_PKG_VERSION")))),
             cmd::PASTE | cmd::PASTE_SPECIAL => out.push(Message::Paste),
             cmd::CUT => out.push(Message::CutSelection),
             cmd::COPY => out.push(Message::CopySelection),
@@ -664,7 +795,10 @@ impl CommandHandler for ExplorerHandler {
             }
             cmd::SORT_NAME => out.push(Message::SetSort(SortBy::Name)),
             cmd::SORT_SIZE => out.push(Message::SetSort(SortBy::Size)),
-            cmd::SORT_MODIFIED => out.push(Message::SetSort(SortBy::Modified)),
+            cmd::SORT_MODIFIED | cmd::SORT_DATE => out.push(Message::SetSort(SortBy::Modified)),
+            cmd::SORT_TYPE => out.push(Message::SetSort(SortBy::Type)),
+            cmd::SORT_ASC => out.push(Message::SetSortDir(true)),
+            cmd::SORT_DESC => out.push(Message::SetSortDir(false)),
             cmd::TOGGLE_HIDDEN => out.push(Message::ToggleHidden),
             cmd::TOGGLE_DARK => out.push(Message::ToggleDark),
             cmd::TOGGLE_BORDER => out.push(Message::ToggleSelfBorder),
@@ -674,7 +808,10 @@ impl CommandHandler for ExplorerHandler {
             cmd::TOGGLE_ICON_PACK => out.push(Message::ToggleIconPack),
             cmd::TOGGLE_RAINBOW => out.push(Message::ToggleRainbow),
             cmd::CTX_MENU => out.push(Message::Status("Context menu".into())),
-            cmd::HELP => out.push(Message::Status("Help is not implemented yet".into())),
+            cmd::HELP => out.push(Message::Status(format!(
+                "explorer {} — F1 help is not available; see the README",
+                env!("CARGO_PKG_VERSION")
+            ))),
             other => out.push(Message::Status(format!(
                 "Command #{other} is not implemented yet"
             ))),
@@ -713,6 +850,13 @@ impl CommandHandler for ExplorerHandler {
                         cmd::PASTE | cmd::PASTE_SPECIAL => snap.has_clipboard,
                         cmd::SELECT_ALL | cmd::INVERT => snap.has_items,
                         cmd::SELECT_NONE => snap.ctx.has_selection,
+                        cmd::UNDO => snap.can_undo,
+                        cmd::REDO => snap.can_redo,
+                        cmd::OPEN_WITH | cmd::PRINT | cmd::HIDE_SELECTED | cmd::MAKE_EXECUTABLE
+                        | cmd::OPEN_FILE_LOCATION | cmd::COMPRESS | cmd::ZIP | cmd::SEVEN_Z
+                        | cmd::TAR_XZ => snap.ctx.has_selection,
+                        cmd::PASTE_SHORTCUT | cmd::PASTE_SYMLINK => snap.has_clipboard,
+                        cmd::EXTRACT_HERE | cmd::EXTRACT_ALL => snap.ctx.has_archive || snap.ctx.inside_archive,
                         _ => true,
                     }
                 };
@@ -726,6 +870,11 @@ impl CommandHandler for ExplorerHandler {
                     cmd::PREVIEW_PANE => snap.side_pane == crate::pane::Mode::Preview,
                     cmd::DETAILS_PANE => snap.side_pane == crate::pane::Mode::Details,
                     cmd::TOGGLE_HIDDEN => snap.show_hidden,
+                    cmd::TOGGLE_EXTENSIONS => snap.show_extensions,
+                    cmd::ALL_SUBFOLDERS => snap.search_recursive,
+                    cmd::CURRENT_FOLDER => !snap.search_recursive,
+                    cmd::SORT_ASC => snap.sort_asc,
+                    cmd::SORT_DESC => !snap.sort_asc,
                     cmd::TOGGLE_DARK => snap.dark,
                     cmd::TOGGLE_BORDER => snap.self_border,
                     cmd::TOGGLE_FRAME => snap.win8_frame,
@@ -1187,12 +1336,10 @@ impl Ribbon {
     }
 }
 
-/// Load the ribbon markup: a user file at `~/.config/explorer/ribbon.yaml`
-/// overrides the embedded copy (same override path as before).
+/// The ribbon markup: the user's `ribbon.yaml` (see [`crate::config`])
+/// or the embedded copy.
 fn load_yaml() -> String {
-    let user_path = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .map(|h| h.join(".config/explorer/ribbon.yaml"));
+    let user_path = crate::config::user_file("ribbon.yaml");
     if let Some(p) = user_path
         && let Ok(text) = std::fs::read_to_string(&p)
     {

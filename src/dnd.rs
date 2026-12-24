@@ -2,9 +2,9 @@
 //!
 //! Phase 1 (internal model, registry, policy, normalized events) and
 //! Phase 2 (internal file dragging) live here. Everything in this file
-//! is platform-independent; no Wayland/X11/Win32 types (§2.2).
+//! is platform-independent; no Wayland/X11/Win32 types.
 //!
-//! Platform status (§7.2, verified against iced @ cd04b74 / the pinned
+//! Platform status (verified against iced @ cd04b74 / the pinned
 //! winit fork): iced exposes no drag-OUT payload API (`window::drag`
 //! only moves the window), and drag-IN arrives as window events only
 //! where winit implements file drops (X11 / Windows / macOS — the fork
@@ -20,10 +20,10 @@ use crate::model::Message;
 /// Logical pixels of pointer travel before a row press becomes a drag.
 pub const DRAG_THRESHOLD: f32 = 5.0;
 
-// ---------------- §3.1 payload ----------------
+// ---------------- payload ----------------
 
 /// What a drag offers. Represents offered data only — never implies a
-/// file operation already happened (§3.1).
+/// file operation already happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DragPayload {
     Files(Vec<DraggedItem>),
@@ -45,7 +45,7 @@ impl DragPayload {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraggedItem {
-    /// `file://` URI for local files — URIs are never plain paths (§3.1).
+    /// `file://` URI for local files — URIs are never plain paths.
     pub uri: String,
     pub kind: ItemKind,
 }
@@ -58,7 +58,7 @@ pub enum ItemKind {
     Other,
 }
 
-/// `file://` URI for a local path (percent-encoded, §13.2 non-ASCII).
+/// `file://` URI for a local path (percent-encoded, non-ASCII).
 pub fn file_uri(path: &Path) -> String {
     let mut s = String::from("file://");
     for &b in path.to_string_lossy().as_bytes() {
@@ -102,7 +102,7 @@ fn hex(b: &u8) -> Option<u8> {
     }
 }
 
-// ---------------- §3.2 / §3.3 source + session ----------------
+// ---------------- source + session ----------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragSource {
@@ -124,7 +124,7 @@ pub struct DragSession {
     pub top: Option<String>,
 }
 
-// ---------------- §3.4 actions ----------------
+// ---------------- actions ----------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropAction {
@@ -134,11 +134,11 @@ pub enum DropAction {
     Open,
     Run,
     Import,
-    /// Never results in a file operation (§3.4).
+    /// Never results in a file operation.
     Reject,
 }
 
-// ---------------- §4 drop targets ----------------
+// ---------------- drop targets ----------------
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DropTarget {
@@ -167,7 +167,7 @@ impl DropTarget {
         }
     }
 
-    /// §6 registry priority (higher wins).
+    /// Registry priority (higher wins).
     pub fn priority(&self) -> u8 {
         match self {
             // explicit interactive zones come first
@@ -182,13 +182,13 @@ impl DropTarget {
     }
 }
 
-// ---------------- §4.1 target registry ----------------
+// ---------------- target registry ----------------
 
-/// Drop-target registry (§4.1).
+/// Drop-target registry.
 ///
 /// The single-window iced UI resolves the target under the pointer from
 /// widget enter/exit events — hover hit-testing follows the rendered
-/// widget tree, so the §6 nesting priority holds by construction and no
+/// widget tree, so the nesting priority holds by construction and no
 /// per-frame geometry is ever read. The `register_bounds`/`hit_test`
 /// side is the registration API a native platform adapter (Phase 3+)
 /// drives with compositor geometry; it is not used by the internal UI.
@@ -257,7 +257,7 @@ impl TargetRegistry {
     }
 }
 
-/// The floating caption shown beside the cursor while dragging (§5.1
+/// The floating caption shown beside the cursor while dragging (
 /// feedback rendered as a drag-image caption).
 #[derive(Debug, Clone, PartialEq)]
 pub enum DragCaption {
@@ -277,19 +277,34 @@ pub enum DragCaption {
     },
 }
 
-// ---------------- §4.2 policy ----------------
+// ---------------- policy ----------------
 
-/// §5.4 source/target relationship (the path-only part of
+/// Source/target relationship (the path-only part of
 /// `validate_commit`): a drop into the item itself, into its own
 /// descendant, or back into its current parent folder can never
 /// complete — the hover caption shows the banned glyph for these.
+/// Paste / "Copy to" variant of [`sources_fit`]: a *copy* into the
+/// source's own folder is allowed (it becomes "name (2)", like Explorer
+/// making "name - Copy"); a move there is still a no-op and rejected.
+/// Copying a folder into itself or its descendant is always rejected.
+pub(crate) fn sources_fit_for(sources: &[PathBuf], dest: &Path, cut: bool) -> bool {
+    if cut {
+        return sources_fit(sources, dest);
+    }
+    let dest_c = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
+    sources.iter().all(|src| {
+        let src_c = std::fs::canonicalize(src).unwrap_or_else(|_| src.clone());
+        dest_c != src_c && !dest_c.starts_with(&src_c)
+    })
+}
+
 pub(crate) fn sources_fit(sources: &[PathBuf], dest: &Path) -> bool {
     sources
         .iter()
         .all(|src| dest != src && !dest.starts_with(src) && src.parent() != Some(dest))
 }
 
-/// Permitted actions for a payload/target pair (§4.2 defaults —
+/// Permitted actions for a payload/target pair (defaults —
 /// conservative: nothing destructive is ever inferred from proximity).
 pub fn permitted_actions(payload: &DragPayload, target: &DropTarget) -> Vec<DropAction> {
     match payload {
@@ -299,7 +314,7 @@ pub fn permitted_actions(payload: &DragPayload, target: &DropTarget) -> Vec<Drop
                 .filter_map(|i| uri_to_path(&i.uri))
                 .collect();
             // only entirely-local drags can be file-operated; foreign
-            // URIs would need an importer (§9) that does not exist yet
+            // URIs would need an importer that does not exist yet
             let local = !items.is_empty() && sources.len() == items.len();
             match target {
                 DropTarget::Directory(d)
@@ -323,12 +338,12 @@ pub fn permitted_actions(payload: &DragPayload, target: &DropTarget) -> Vec<Drop
                 DropTarget::Favorites => vec![DropAction::Copy],
             }
         }
-        // text / URI-list / custom drops have no importer yet (§9)
+        // text / URI-list / custom drops have no importer yet
         _ => vec![],
     }
 }
 
-/// §3.4: map the held modifiers to the offered action. The default is
+/// Map the held modifiers to the offered action. The default is
 /// Move — dragging within the manager relocates items (Windows Explorer
 /// semantics); Ctrl overrides to Copy, Shift forces Move, Ctrl+Shift/Alt
 /// creates a link. (`Session` intercepts Shift earlier: a Shift+drag is
@@ -356,7 +371,7 @@ pub fn resolve_action(
     }
 }
 
-/// §5.4 / §12 revalidation immediately before committing: the target
+/// Revalidation immediately before committing: the target
 /// must still exist, still be eligible, and the source/target
 /// relationship must not make the operation destructive or meaningless.
 pub fn validate_commit(
@@ -379,7 +394,7 @@ pub fn validate_commit(
             if !dest.is_dir() {
                 return Err(format!("{} is not a folder", dest.display()));
             }
-            // §4.2: the hover policy probes this too — re-checked here
+            // the hover policy probes this too — re-checked here
             // because the destination may have changed mid-drag
             if !crate::fs::writable(dest) {
                 return Err(format!(
@@ -412,9 +427,9 @@ pub fn validate_commit(
     Ok(())
 }
 
-// ---------------- §5 event lifecycle ----------------
+// ---------------- event lifecycle ----------------
 
-/// Normalized drag events (§5). The model maps raw input onto these;
+/// Normalized drag events. The model maps raw input onto these;
 /// [`Session::apply`] maintains registry + hover state and returns the
 /// status-bar feedback text.
 #[derive(Debug, Clone, PartialEq)]
@@ -426,7 +441,7 @@ pub enum DragEvent {
     Cancel,
 }
 
-/// The Drag Session Manager (§2.1): owns the active session, the target
+/// The Drag Session Manager: owns the active session, the target
 /// registry and the modifier-derived action feedback.
 #[derive(Default)]
 pub struct Session {
@@ -517,7 +532,7 @@ impl Session {
         self.feedback()
     }
 
-    /// §5.1/§5.3 feedback: what would happen if released right now.
+    /// Feedback: what would happen if released right now.
     pub fn feedback(&self) -> String {
         let Some(session) = &self.session else {
             return String::new();
@@ -610,9 +625,9 @@ impl Session {
     }
 }
 
-// ---------------- §7 platform adapter ----------------
+// ---------------- platform adapter ----------------
 
-/// Capabilities of the active platform stack (§7.2 — verified against
+/// Capabilities of the active platform stack (verified against
 /// iced @ cd04b74 and its pinned winit fork).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformCapabilities {
@@ -649,10 +664,10 @@ pub fn capabilities() -> PlatformCapabilities {
     }
 }
 
-// ---------------- §6 UI integration ----------------
+// ---------------- UI integration ----------------
 
 /// Register `content` as a drop target: publishes Enter/Leave while a
-/// drag is active (§6 — hover hit-testing, no geometry bookkeeping).
+/// drag is active (hover hit-testing, no geometry bookkeeping).
 pub(crate) fn drop_zone<'a>(
     content: Element<'a, Message>,
     target: DropTarget,
@@ -761,7 +776,7 @@ mod tests {
         // same-parent copy and move are both rejected
         assert!(validate_commit(&[src.clone()], &DropTarget::Directory(PathBuf::from("/data")), DropAction::Copy).is_err());
         assert!(validate_commit(&[src.clone()], &DropTarget::Directory(PathBuf::from("/data")), DropAction::Move).is_err());
-        // a genuine cross-folder drop is fine (dest must exist: §5.4
+        // a genuine cross-folder drop is fine (dest must exist:
         // revalidates against the live filesystem)
         let tmp = std::env::temp_dir();
         assert!(validate_commit(&[src], &DropTarget::Directory(tmp), DropAction::Copy).is_ok());

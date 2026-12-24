@@ -294,9 +294,7 @@ pub(crate) mod win81 {
     }
 
     fn load() -> Win81Theme {
-        let user = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .map(|h| h.join(".config/explorer/win81theme.yaml"));
+        let user = crate::config::user_file("win81theme.yaml");
         if let Some(p) = user
             && let Ok(text) = std::fs::read_to_string(&p)
         {

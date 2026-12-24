@@ -9,14 +9,15 @@ use super::{days_from_civil, ext_of, ArchiveBackend, ArchiveItem, FsError};
 use std::path::Path;
 use std::process::Command;
 
+/// Extension -> tar decompression argument ("" = none).
 const TAR_EXTS: &[(&str, &str)] = &[
     ("tar", ""),
-    ("tgz", "z"),
-    ("gz", "z"),
-    ("txz", "J"),
-    ("xz", "J"),
-    ("tbz2", "j"),
-    ("bz2", "j"),
+    ("tgz", "-z"),
+    ("gz", "-z"),
+    ("txz", "-J"),
+    ("xz", "-J"),
+    ("tbz2", "-j"),
+    ("bz2", "-j"),
     ("tzst", "--zstd"),
     ("zst", "--zstd"),
 ];
@@ -32,17 +33,34 @@ impl ArchiveBackend for TarCli {
         ext_of(path).map(|e| TAR_EXTS.iter().any(|(x, _)| *x == e)).unwrap_or(false)
     }
 
+    fn extract(&self, archive: &Path, members: &[String], dst: &Path) -> Result<(), FsError> {
+        let mut cmd = Command::new("tar");
+        // never restore the owners stored in the archive
+        cmd.arg("-x").arg("--no-same-owner");
+        if let Some(flag) = compression_flag(archive) {
+            cmd.arg(flag);
+        }
+        let output = cmd
+            .arg("-f")
+            .arg(archive)
+            .arg("-C")
+            .arg(dst)
+            .arg("--")
+            .args(members)
+            .output()
+            .map_err(|e| FsError(format!("tar not available: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(FsError(format!("tar: {}", stderr.trim().lines().next().unwrap_or("error"))));
+        }
+        Ok(())
+    }
+
     fn list(&self, archive: &Path) -> Result<Vec<ArchiveItem>, FsError> {
-        let ext = ext_of(archive).unwrap_or_default();
-        let flag = TAR_EXTS
-            .iter()
-            .find(|(x, _)| *x == ext)
-            .map(|(_, f)| *f)
-            .unwrap_or("");
         let mut cmd = Command::new("tar");
         cmd.arg("-tv");
-        if !flag.is_empty() {
-            cmd.arg(format!("-{flag}"));
+        if let Some(flag) = compression_flag(archive) {
+            cmd.arg(flag);
         }
         let output = cmd
             .arg("-f")
@@ -65,6 +83,12 @@ impl ArchiveBackend for TarCli {
         }
         Ok(out)
     }
+}
+
+/// The tar decompression argument for `archive` ("-z", "--zstd", …), if any.
+fn compression_flag(archive: &Path) -> Option<&'static str> {
+    let ext = ext_of(archive)?;
+    TAR_EXTS.iter().find(|(x, _)| *x == ext).map(|(_, f)| *f).filter(|f| !f.is_empty())
 }
 
 /// `-rw-r--r-- user/group 12345 2024-03-15 10:20 name with spaces`

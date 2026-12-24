@@ -8,33 +8,33 @@ use serde::Deserialize;
 
 use crate::model::SortBy;
 
-/// The Details column header + the set of available columns (§8/§11).
+/// The Details column header + the set of available columns.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct DetailsViewCfg {
-    /// §3 column header font size.
+    /// Column header font size.
     pub font_size: f32,
-    /// §4 space left of the header title text.
+    /// Space left of the header title text.
     pub text_pad_left: f32,
-    /// §5 the column's right dropdown button width.
+    /// The column's right dropdown button width.
     pub dropdown_w: f32,
-    /// §6 the 1px line left of the dropdown button (border px).
+    /// The 1px line left of the dropdown button (border px).
     pub sep_w: f32,
-    /// §2 sort arrow, sitting on top of the column title…
+    /// Sort arrow, sitting on top of the column title…
     pub arrow_w: f32,
     /// …9px wide, 5px tall, touching the header's top line.
     pub arrow_h: f32,
-    /// §13 space left of the file rows: the column header contains
+    /// Space left of the file rows: the column header contains
     /// it, the item chrome shifts right past it.
     pub files_left: f32,
-    /// §16 the 4px right reserve at the right of the last column: the
+    /// The 4px right reserve at the right of the last column: the
     /// column header contains it (its trailing resizer), the item
     /// chrome's right border stops at the column block's right edge.
     pub chrome_pad: f32,
     /// Column resizer clamp.
     pub col_min: f32,
     pub col_max: f32,
-    /// §8/§11 the available columns, in order: the default columns and
+    /// The available columns, in order: the default columns and
     /// the default width of each.
     pub columns: Vec<ColumnCfg>,
 }
@@ -120,19 +120,7 @@ impl DetailsViewCfg {
     /// the embedded `assets/details-view.yaml`; a broken file falls
     /// back to the defaults.
     pub fn load() -> Self {
-        let text = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .and_then(|h| {
-                std::fs::read_to_string(h.join(".config/explorer/details-view.yaml")).ok()
-            })
-            .unwrap_or_else(|| include_str!("../assets/details-view.yaml").to_string());
-        match serde_yaml::from_str::<DetailsViewCfg>(&text) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                eprintln!("details-view.yaml: {e} — using defaults");
-                DetailsViewCfg::default()
-            }
-        }
+        crate::config::load::<DetailsViewCfg>("details-view.yaml", include_str!("../assets/details-view.yaml"))
     }
 }
 

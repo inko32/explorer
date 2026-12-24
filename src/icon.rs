@@ -79,9 +79,7 @@ fn load() -> Icons {
         serde_yaml::from_str(include_str!("../assets/icons.yaml")).expect("icons.yaml valid");
 
     // user override: same shape — `theme:` plus any theme's entries
-    if let Some(p) = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .map(|h| h.join(".config/explorer/icons.yaml"))
+    if let Some(p) = crate::config::user_file("icons.yaml")
         && let Ok(text) = std::fs::read_to_string(&p)
     {
         match serde_yaml::from_str::<IconsFile>(&text) {

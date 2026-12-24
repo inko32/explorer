@@ -24,7 +24,7 @@ fn grid_neighbor(i: usize, n: usize, cols: usize, dir: FocusDir) -> Option<usize
 }
 
 impl Explorer {
-    /// §10 per-folder persistence: restore the stored view index for the
+    /// Per-folder persistence: restore the stored view index for the
     /// current folder (snapped to the enabled mask); unknown folders use
     /// the default.
     pub(crate) fn restore_folder_view(&mut self) {
@@ -41,10 +41,10 @@ impl Explorer {
         self.scroll_y = 0.0;
     }
 
-    /// Switch the view step index (§5 preset pick / §7 wheel step),
+    /// Switch the view step index (preset pick / wheel step),
     /// snapping to the enabled mask, keeping the first visible item
-    /// anchored in the viewport (§9) and storing the choice per folder
-    /// (§10). Selection and hover stay untouched. A committed switch
+    /// anchored in the viewport and storing the choice per folder
+    /// . Selection and hover stay untouched. A committed switch
     /// also discards an in-flight gallery hover preview.
     pub(crate) fn set_view_index(&mut self, index: u8) -> iced::Task<Message> {
         self.preview_view = None;
@@ -86,7 +86,7 @@ impl Explorer {
         self.anchor_view(old, old_compact)
     }
 
-    /// §9 scroll anchor: keep the first visible item (in the OLD layout)
+    /// Scroll anchor: keep the first visible item (in the OLD layout)
     /// at the same viewport position in the current layout.
     pub(crate) fn anchor_view(&mut self, old_index: u8, old_compact: bool) -> iced::Task<Message> {
         let cfg = &self.view_cfg;
@@ -103,7 +103,7 @@ impl Explorer {
         } else {
             self.scroll_y
         };
-        // §8.3 icon-top row heights are dynamic: the OLD layout's label
+        // icon-top row heights are dynamic: the OLD layout's label
         // line counts are recomputed on the fly (the cache matches the
         // current index only)
         let old_lines = self.it_lines_for(old_index);
@@ -174,7 +174,7 @@ impl Explorer {
         )
     }
 
-    /// §7 Ctrl+wheel input handling: accumulate the delta and change one
+    /// Ctrl+wheel input handling: accumulate the delta and change one
     /// step per ±notch_delta; at most one step per step_interval_ms —
     /// extra delta is dropped, not queued. Wheel up = next enabled index
     /// above (larger icons; ScrollDirection default).
@@ -196,7 +196,7 @@ impl Explorer {
         self.zoom_step_at = Some(now);
         let next = self.view_cfg.next_enabled(self.view_index, up);
         if next == self.view_index {
-            return iced::Task::none(); // §7 bounds: stop at the first/last index
+            return iced::Task::none(); // bounds: stop at the first/last index
         }
         self.set_view_index(next)
     }
@@ -347,7 +347,7 @@ impl Explorer {
     /// of the real viewport.
     fn scroll_detail_col_into_view(&mut self, col: usize) -> Task<Message> {
         // the column's content-x range: the files margin, then every
-        // visible column before it plus its resizer (§13/§15)
+        // visible column before it plus its resizer
         let mut x = self.detail_cfg.files_left;
         for &g in &self.details_col_order {
             if !self.details_col_on.get(g).copied().unwrap_or(true) {
@@ -404,7 +404,7 @@ impl Explorer {
     /// The adjacent item in `dir` for the current layout: a single
     /// column in Content/Details, rows-per-column in List, grid
     /// columns in Tiles/SmallIcon/IconTop. None at the edge.
-    fn neighbor(&self, i: usize, dir: FocusDir) -> Option<usize> {
+    pub(crate) fn neighbor(&self, i: usize, dir: FocusDir) -> Option<usize> {
         let n = self.entries.len();
         let cfg = &self.view_cfg;
         let w = self.file_pane_width();
@@ -443,7 +443,29 @@ impl Explorer {
     /// x, every other family y). Mirrors the anchor_view clamp: an
     /// instant scroll_to stores the offset unclamped, which would leave
     /// scroll_x/scroll_y ahead of the real viewport.
-    fn scroll_item_into_view(&mut self, i: usize) -> Task<Message> {
+    /// Rows (or grid lines) per viewport height, for PageUp/PageDown.
+    pub(crate) fn page_rows(&self) -> usize {
+        let cfg = &self.view_cfg;
+        let index = self.view_index;
+        let line = match cfg.family(index) {
+            vs::Family::Content => cfg.layouts.content.row_h,
+            vs::Family::Details => cfg.details_pitch(self.details_compact),
+            // List scrolls sideways: a page is one column
+            vs::Family::List => return cfg.list_rows_per_col(self.viewport_h).max(1),
+            vs::Family::Tiles => cfg.layouts.tiles.cell_h,
+            vs::Family::SmallIcon => {
+                let m = cfg.small_icon(cfg.icon_px(index));
+                m.cell_h + m.gap
+            }
+            vs::Family::IconTop => {
+                let m = cfg.icon_top(cfg.icon_px(index));
+                m.pad + cfg.icon_px(index) * 2.0
+            }
+        };
+        ((self.viewport_h / line.max(1.0)) as usize).saturating_sub(1).max(1)
+    }
+
+    pub(crate) fn scroll_item_into_view(&mut self, i: usize) -> Task<Message> {
         let cfg = &self.view_cfg;
         let index = self.view_index;
         let longest = self
@@ -702,7 +724,7 @@ impl Explorer {
     /// Header-local x of every configured column when the dragged
     /// header reserves `slot`: the base (visible, minus the dragged)
     /// headers compressed, the dragged width inserted at the slot (4px
-    /// resizer gaps, §15). Only base columns get entries; the result is
+    /// resizer gaps). Only base columns get entries; the result is
     /// indexed by column index. Shared by the slot walk and the header
     /// rendering.
     pub(crate) fn col_slot_positions(&self, col: usize, slot: usize) -> Vec<f32> {
@@ -891,7 +913,7 @@ impl Explorer {
                 )
             }
             vs::Family::IconTop => {
-                // §8.3 dynamic row heights: y comes from the per-row
+                // dynamic row heights: y comes from the per-row
                 // prefix sums; the height is this item's own chrome
                 let m = cfg.icon_top(s);
                 let rows = cfg.icon_top_rows(
@@ -956,7 +978,7 @@ impl Explorer {
                 }
             }
         } else if family == vs::Family::IconTop {
-            // §8.3 dynamic row heights: one geometry pass, then direct
+            // dynamic row heights: one geometry pass, then direct
             // per-item math (item_rect would rebuild the prefix sums
             // for every item)
             let s = self.view_cfg.icon_px(self.view_index);

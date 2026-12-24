@@ -1,21 +1,23 @@
-//! Filesystem layer — unified VFS.
+//! Filesystem layer.
 //!
-//! The rest of the app only ever sees [`Backend`], [`Scheduler`] and the
-//! plain-data types below. Dispatch:
+//! The rest of the app only sees [`Backend`], [`Scheduler`] and the plain
+//! data types in [`model`]. Paths are dispatched by [`VfsBackend`]:
 //!
-//! - normal paths → GIO backend (POSIX local fs, volumes, trash)
-//! - paths inside an archive (`.7z`, `.zip`, …) → the archive backend
-//!   registry (7z.so COM → tar → 7z CLI), so archives open like folders
-//!   (TechSpec-after-iced)
+//! - ordinary paths → the platform backend (GIO on unix, std + Win32 on
+//!   Windows);
+//! - paths *inside* an archive (`a.zip/dir/file`) → [`archive`], read-only.
+//!   The archive file itself is an ordinary file for every operation.
 //!
-//! POSIX / Windows / Rust-native backends can replace GIO without UI
-//! changes (D4); a native 7z binding can replace the CLI without touching
-//! the seam.
+//! All backend calls are synchronous and run on the worker threads of
+//! [`scheduler`], never on the UI thread.
 
 pub mod archive;
 #[cfg(unix)]
 mod gio_backend;
 pub mod model;
+mod naming;
+mod ops;
+mod scheduler;
 #[cfg(not(unix))]
 mod std_backend;
 
@@ -23,44 +25,131 @@ mod std_backend;
 pub(crate) use gio_backend::writable;
 #[cfg(not(unix))]
 pub(crate) use std_backend::writable;
-pub use model::{Entry, EntryKind, FsError, Volume, IMAGE_EXTS, is_image_name};
+pub use model::{
+    is_image_name, AppInfo, ConflictPolicy, DriveInfo, DriveKind, Entry, EntryKind, FsError, Stat, StatKind, Volume,
+    IMAGE_EXTS,
+};
+pub use ops::Totals;
+pub use scheduler::{spawn, EventReceiver, FsEvent, Job, OpId, OpKind, Scheduler};
 
-use iced::futures::channel::mpsc;
 use std::path::{Path, PathBuf};
 
-/// Swappable filesystem backend. All methods are synchronous; they run on the
-/// scheduler's worker thread so the UI never blocks.
-#[allow(dead_code)] // the full trait lands in later stages
+/// Label, file system name and kind of a drive root (This PC tiles).
+#[cfg(not(unix))]
+pub(crate) fn drive_details(root: &Path) -> (Option<String>, Option<String>, DriveKind) {
+    std_backend::drive_details(root)
+}
+
+#[cfg(unix)]
+pub(crate) fn drive_details(_root: &Path) -> (Option<String>, Option<String>, DriveKind) {
+    (None, None, DriveKind::Unknown)
+}
+
+/// A filesystem implementation. Methods with a default body use std and
+/// only need overriding where the platform does better.
 pub trait Backend: Send + 'static {
-    fn home(&self) -> PathBuf;
-    /// List the immediate children of `path`.
+    /// Immediate children of `path`.
     fn list(&self, path: &Path) -> Result<Vec<Entry>, FsError>;
     /// Mounted volumes for "This PC" (pseudo filesystems filtered out).
     fn volumes(&self) -> Vec<Volume>;
     fn create_dir(&self, path: &Path) -> Result<(), FsError>;
+    /// Create an empty file; fails if `path` exists.
+    fn create_file(&self, path: &Path) -> Result<(), FsError> {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        Ok(())
+    }
+    /// Rename or move; may fall back to copying across file systems.
     fn rename(&self, from: &Path, to: &Path) -> Result<(), FsError>;
-    /// Move to trash (GIO trash / freedesktop trash on POSIX).
+    /// Rename on the same file system only (never copies); replaces an
+    /// existing *file* at `to`.
+    fn rename_fast(&self, from: &Path, to: &Path) -> Result<(), FsError> {
+        std::fs::rename(from, to)?;
+        Ok(())
+    }
+    /// Move to the trash. A location without trash returns
+    /// [`FsError::trash_unsupported`] and leaves the item untouched.
     fn trash(&self, path: &Path) -> Result<(), FsError>;
-    /// Remove a file or an *empty* directory (used after cut-paste of files).
+    /// Move the most recently trashed item that came from `original`
+    /// back to `original`.
+    fn restore_trashed(&self, original: &Path) -> Result<(), FsError>;
+    /// Remove a file, a symlink (never its target) or an empty folder.
     fn remove(&self, path: &Path) -> Result<(), FsError>;
-    /// Copy one file; `progress` reports (bytes_done, bytes_total).
+    /// Remove anything, folders recursively; symlinks are not followed.
+    fn remove_tree(&self, path: &Path) -> Result<(), FsError> {
+        if self.stat(path)?.kind == StatKind::Dir {
+            std::fs::remove_dir_all(path)?;
+            Ok(())
+        } else {
+            self.remove(path)
+        }
+    }
+    /// Copy one regular file; `progress` gets (bytes_done, bytes_total).
     fn copy_file(&self, src: &Path, dst: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(), FsError>;
-    /// True if `path` exists and is a directory (archives count as dirs).
+    /// Copy a symlink as a link (same target text).
+    fn copy_link(&self, src: &Path, dst: &Path) -> Result<(), FsError> {
+        let target = std::fs::read_link(src)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, dst)?;
+        #[cfg(windows)]
+        if std::fs::metadata(src).is_ok_and(|m| m.is_dir()) {
+            std::os::windows::fs::symlink_dir(target, dst)?;
+        } else {
+            std::os::windows::fs::symlink_file(target, dst)?;
+        }
+        Ok(())
+    }
+    /// Create a symlink at `link` pointing to `target`.
+    fn symlink(&self, target: &Path, link: &Path) -> Result<(), FsError> {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link)?;
+        #[cfg(windows)]
+        if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link)?;
+        } else {
+            std::os::windows::fs::symlink_file(target, link)?;
+        }
+        Ok(())
+    }
+    /// Metadata without following a final symlink.
+    fn stat(&self, path: &Path) -> Result<Stat, FsError>;
+    /// True if `path` exists (a broken symlink exists).
+    fn exists(&self, path: &Path) -> bool {
+        self.stat(path).is_ok()
+    }
+    /// True if `path` can be browsed as a folder (archives included).
     fn is_dir(&self, path: &Path) -> bool;
-    /// Filesystem type of a mounted path (for filtering pseudo filesystems).
+    /// File system type of a mounted path.
     fn fs_type(&self, path: &Path) -> Option<String>;
-}
-
-/// Unified backend: the platform backend (GIO on unix, std::fs on
-/// Windows) for real paths, 7-Zip for archive paths.
-pub struct VfsBackend {
-    inner: PlatformBackend,
+    /// (free, total) bytes of the volume holding `path`.
+    fn space(&self, path: &Path) -> Option<(u64, u64)>;
+    fn set_readonly(&self, path: &Path, readonly: bool) -> Result<(), FsError> {
+        let mut perm = std::fs::metadata(path)?.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(readonly);
+        std::fs::set_permissions(path, perm)?;
+        Ok(())
+    }
+    fn set_hidden(&self, path: &Path, hidden: bool) -> Result<(), FsError>;
+    /// Set POSIX permission bits (unix only).
+    fn set_mode(&self, path: &Path, mode: u32) -> Result<(), FsError>;
+    /// Applications registered for the type of `path`, default first.
+    fn apps_for(&self, path: &Path) -> Vec<AppInfo>;
+    /// Open `paths` with an application from [`Backend::apps_for`]
+    /// (Windows: the system "Open with" dialog, `app_id` ignored).
+    fn open_with(&self, app_id: &str, paths: &[PathBuf], make_default: bool) -> Result<(), FsError>;
+    /// Open `paths` with their default applications.
+    fn open_default(&self, paths: &[PathBuf]) -> Result<(), FsError>;
 }
 
 #[cfg(unix)]
 use gio_backend::GioBackend as PlatformBackend;
 #[cfg(not(unix))]
 use std_backend::StdBackend as PlatformBackend;
+
+/// The platform backend plus read-only archive browsing.
+pub struct VfsBackend {
+    inner: PlatformBackend,
+}
 
 impl VfsBackend {
     pub fn new() -> Self {
@@ -69,19 +158,29 @@ impl VfsBackend {
 }
 
 fn readonly() -> FsError {
-    FsError("archive is read-only".into())
+    FsError("archives are read-only".into())
+}
+
+/// True when `path` points *into* an archive (an inner entry).
+pub fn inside_archive(path: &Path) -> bool {
+    archive::resolve(path).is_some_and(|(_, inner)| !inner.is_empty())
+}
+
+/// Refuse writes inside archives.
+macro_rules! writable_path {
+    ($($p:expr),+) => {
+        if $(inside_archive($p))||+ {
+            return Err(readonly());
+        }
+    };
 }
 
 impl Backend for VfsBackend {
-    fn home(&self) -> PathBuf {
-        self.inner.home()
-    }
-
     fn list(&self, path: &Path) -> Result<Vec<Entry>, FsError> {
-        if let Some((archive, inner)) = archive::resolve(path) {
-            return archive::list(&archive, &inner);
+        match archive::resolve(path) {
+            Some((archive, inner)) => archive::list(&archive, &inner),
+            None => self.inner.list(path),
         }
-        self.inner.list(path)
     }
 
     fn volumes(&self) -> Vec<Volume> {
@@ -89,408 +188,132 @@ impl Backend for VfsBackend {
     }
 
     fn create_dir(&self, path: &Path) -> Result<(), FsError> {
-        if archive::resolve(path).is_some() {
-            return Err(readonly());
-        }
+        writable_path!(path);
         self.inner.create_dir(path)
     }
 
+    fn create_file(&self, path: &Path) -> Result<(), FsError> {
+        writable_path!(path);
+        self.inner.create_file(path)
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> Result<(), FsError> {
-        if archive::resolve(from).is_some() || archive::resolve(to).is_some() {
-            return Err(readonly());
-        }
+        writable_path!(from, to);
         self.inner.rename(from, to)
     }
 
+    fn rename_fast(&self, from: &Path, to: &Path) -> Result<(), FsError> {
+        writable_path!(from, to);
+        self.inner.rename_fast(from, to)
+    }
+
     fn trash(&self, path: &Path) -> Result<(), FsError> {
-        if archive::resolve(path).is_some() {
-            return Err(readonly());
-        }
+        writable_path!(path);
         self.inner.trash(path)
     }
 
+    fn restore_trashed(&self, original: &Path) -> Result<(), FsError> {
+        self.inner.restore_trashed(original)
+    }
+
     fn remove(&self, path: &Path) -> Result<(), FsError> {
-        if archive::resolve(path).is_some() {
-            return Err(readonly());
-        }
+        writable_path!(path);
         self.inner.remove(path)
     }
 
+    fn remove_tree(&self, path: &Path) -> Result<(), FsError> {
+        writable_path!(path);
+        self.inner.remove_tree(path)
+    }
+
     fn copy_file(&self, src: &Path, dst: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(), FsError> {
-        if archive::resolve(src).is_some() || archive::resolve(dst).is_some() {
-            return Err(readonly());
-        }
+        // sources inside archives are extracted first (see ops::transfer)
+        writable_path!(src, dst);
         self.inner.copy_file(src, dst, progress)
     }
 
+    fn copy_link(&self, src: &Path, dst: &Path) -> Result<(), FsError> {
+        writable_path!(src, dst);
+        self.inner.copy_link(src, dst)
+    }
+
+    fn symlink(&self, target: &Path, link: &Path) -> Result<(), FsError> {
+        writable_path!(link);
+        self.inner.symlink(target, link)
+    }
+
+    fn stat(&self, path: &Path) -> Result<Stat, FsError> {
+        let Some((archive, inner)) = archive::resolve(path).filter(|(_, i)| !i.is_empty()) else {
+            return self.inner.stat(path);
+        };
+        let parent = inner.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        let name = inner.rsplit('/').next().unwrap_or(&inner);
+        let e = archive::list(&archive, parent)?
+            .into_iter()
+            .find(|e| e.name == name)
+            .ok_or_else(|| FsError(format!("{inner}: not found in {}", archive.display())))?;
+        Ok(Stat {
+            kind: if e.is_dir() { StatKind::Dir } else { StatKind::File },
+            size: e.size,
+            size_on_disk: None,
+            modified: e.modified,
+            created: None,
+            accessed: None,
+            readonly: true,
+            hidden: e.is_hidden,
+            mode: None,
+            uid: None,
+            gid: None,
+            link_target: None,
+            link_broken: false,
+        })
+    }
+
     fn is_dir(&self, path: &Path) -> bool {
-        if let Some((archive, inner)) = archive::resolve(path) {
-            return archive::is_dir(&archive, &inner);
+        match archive::resolve(path) {
+            Some((archive, inner)) => archive::is_dir(&archive, &inner),
+            None => self.inner.is_dir(path),
         }
-        self.inner.is_dir(path)
     }
 
     fn fs_type(&self, path: &Path) -> Option<String> {
         self.inner.fs_type(path)
     }
-}
 
-#[derive(Debug)]
-pub enum Job {
-    List(PathBuf),
-    /// List for an address-bar dropdown (breadcrumb subfolders) — the
-    /// result routes to the bar menu, not the folder view.
-    BarList(PathBuf),
-    Volumes,
-    Mkdir(PathBuf),
-    Rename(PathBuf, PathBuf),
-    Trash(Vec<PathBuf>),
-    /// Permanent delete, bypassing the trash.
-    DeletePermanent(Vec<PathBuf>),
-    Copy { sources: Vec<PathBuf>, dest_dir: PathBuf, cut: bool },
-    /// Create symlinks to `sources` inside `dest_dir`.
-    Link { sources: Vec<PathBuf>, dest_dir: PathBuf },
-}
-
-#[derive(Debug, Clone)]
-pub enum FsEvent {
-    Listed { path: PathBuf, result: Result<Vec<Entry>, String> },
-    /// Address-bar dropdown listing finished.
-    BarListed { path: PathBuf, result: Result<Vec<Entry>, String> },
-    Volumes(Vec<Volume>),
-    DirCreated { parent: PathBuf, result: Result<String, String> },
-    Renamed { result: Result<(), String> },
-    Trashed { result: Result<(), String> },
-    /// Permanent delete finished.
-    Deleted { result: Result<(), String> },
-    /// Symlink creation finished; Ok carries the created count.
-    Linked { result: Result<usize, String> },
-    /// Progress of the active file operation.
-    OpProgress { done_bytes: u64, total_bytes: u64, current: PathBuf },
-    OpDone { result: Result<(), String> },
-}
-
-/// Job queue handle (cloneable). App holds one; commands enqueue jobs.
-#[derive(Clone)]
-pub struct Scheduler {
-    tx: std::sync::mpsc::Sender<Job>,
-}
-
-impl Scheduler {
-    pub fn send(&self, job: Job) {
-        let _ = self.tx.send(job);
+    fn space(&self, path: &Path) -> Option<(u64, u64)> {
+        self.inner.space(path)
     }
-}
 
-/// Event channel type (futures unbounded — worker is sync, UI is async).
-pub type EventReceiver = mpsc::UnboundedReceiver<FsEvent>;
-type EventSender = mpsc::UnboundedSender<FsEvent>;
+    fn set_readonly(&self, path: &Path, readonly_: bool) -> Result<(), FsError> {
+        writable_path!(path);
+        self.inner.set_readonly(path, readonly_)
+    }
 
-/// Spawn the worker thread with the default (GIO + 7-Zip) backend.
-pub fn spawn() -> (Scheduler, EventReceiver) {
-    spawn_with(VfsBackend::new())
-}
+    fn set_hidden(&self, path: &Path, hidden: bool) -> Result<(), FsError> {
+        writable_path!(path);
+        self.inner.set_hidden(path, hidden)
+    }
 
-pub fn spawn_with(backend: impl Backend) -> (Scheduler, EventReceiver) {
-    let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
-    let (ev_tx, ev_rx) = mpsc::unbounded::<FsEvent>();
-    std::thread::Builder::new()
-        .name("explorer-fs".into())
-        .spawn(move || worker(backend, job_rx, ev_tx))
-        .expect("failed to spawn fs worker");
-    (Scheduler { tx: job_tx }, ev_rx)
-}
+    fn set_mode(&self, path: &Path, mode: u32) -> Result<(), FsError> {
+        writable_path!(path);
+        self.inner.set_mode(path, mode)
+    }
 
-fn worker(backend: impl Backend, jobs: std::sync::mpsc::Receiver<Job>, tx: EventSender) {
-    while let Ok(job) = jobs.recv() {
-        match job {
-            Job::List(path) => {
-                let result = backend.list(&path).map_err(|e| e.to_string());
-                let _ = tx.unbounded_send(FsEvent::Listed { path, result });
-            }
-            Job::BarList(path) => {
-                let result = backend.list(&path).map_err(|e| e.to_string());
-                let _ = tx.unbounded_send(FsEvent::BarListed { path, result });
-            }
-            Job::Volumes => {
-                let _ = tx.unbounded_send(FsEvent::Volumes(backend.volumes()));
-            }
-            Job::Mkdir(parent) => {
-                let result = new_folder_name(&backend, &parent);
-                let _ = tx.unbounded_send(FsEvent::DirCreated { parent, result });
-            }
-            Job::Rename(from, to) => {
-                let result = backend.rename(&from, &to).map_err(|e| e.to_string());
-                let _ = tx.unbounded_send(FsEvent::Renamed { result });
-            }
-            Job::Trash(paths) => {
-                let mut result = Ok(());
-                for p in &paths {
-                    if let Err(e) = backend.trash(p) {
-                        result = Err(e.to_string());
-                        break;
-                    }
-                }
-                let _ = tx.unbounded_send(FsEvent::Trashed { result });
-            }
-            Job::DeletePermanent(paths) => {
-                let mut result = Ok(());
-                for p in &paths {
-                    // dir trees need remove_dir_all; backend.remove
-                    // handles empty dirs and files only
-                    let r = if p.is_dir() {
-                        std::fs::remove_dir_all(p)
-                    } else {
-                        backend.remove(p).map_err(|e| std::io::Error::other(e.to_string()))
-                    };
-                    if let Err(e) = r {
-                        result = Err(format!("{}: {e}", p.display()));
-                        break;
-                    }
-                }
-                let _ = tx.unbounded_send(FsEvent::Deleted { result });
-            }
-            Job::Copy { sources, dest_dir, cut } => {
-                let result = copy_tree(&backend, &sources, &dest_dir, cut, &tx);
-                let _ = tx.unbounded_send(FsEvent::OpDone { result });
-            }
-            Job::Link { sources, dest_dir } => {
-                let mut ok = 0usize;
-                let mut first_err = None;
-                for src in &sources {
-                    let Some(name) = src.file_name() else { continue };
-                    let dst = auto_rename(&dest_dir.join(name));
-                    let r = link_one(src, &dst);
-                    match r {
-                        Ok(()) => ok += 1,
-                        Err(e) => {
-                            first_err = Some(format!("{}: {e}", src.display()));
-                            break;
-                        }
-                    }
-                }
-                let result = first_err.map_or(Ok(ok), Err);
-                let _ = tx.unbounded_send(FsEvent::Linked { result });
-            }
+    fn apps_for(&self, path: &Path) -> Vec<AppInfo> {
+        self.inner.apps_for(path)
+    }
+
+    fn open_with(&self, app_id: &str, paths: &[PathBuf], make_default: bool) -> Result<(), FsError> {
+        if paths.iter().any(|p| inside_archive(p)) {
+            return Err(FsError("extract the file before opening it".into()));
         }
+        self.inner.open_with(app_id, paths, make_default)
     }
-}
 
-/// Create one symlink (POSIX); Windows needs a privilege we don't
-/// require, so it reports unsupported there for now.
-#[cfg(unix)]
-fn link_one(src: &Path, dst: &Path) -> Result<(), String> {
-    std::os::unix::fs::symlink(src, dst).map_err(|e| e.to_string())
-}
-
-#[cfg(not(unix))]
-fn link_one(_src: &Path, _dst: &Path) -> Result<(), String> {
-    Err("links are not supported on this platform".into())
-}
-
-/// Pick "New folder", "New folder (2)", ... and create it.
-fn new_folder_name(backend: &impl Backend, parent: &Path) -> Result<String, String> {
-    for n in 0..100 {
-        let name = if n == 0 { "New folder".to_string() } else { format!("New folder ({})", n + 1) };
-        let path = parent.join(&name);
-        if !backend.is_dir(&path) {
-            backend.create_dir(&path).map_err(|e| e.to_string())?;
-            return Ok(name);
+    fn open_default(&self, paths: &[PathBuf]) -> Result<(), FsError> {
+        if paths.iter().any(|p| inside_archive(p)) {
+            return Err(FsError("extract the file before opening it".into()));
         }
-    }
-    Err("could not pick a folder name".into())
-}
-
-/// Copy (or move) `sources` into `dest_dir` recursively, auto-renaming
-/// conflicts to "name (2).ext" (D9 — real conflict dialog comes later).
-fn copy_tree(
-    backend: &impl Backend,
-    sources: &[PathBuf],
-    dest_dir: &Path,
-    cut: bool,
-    tx: &EventSender,
-) -> Result<(), String> {
-    // Gather all files with sizes first for progress reporting.
-    let mut plan: Vec<(PathBuf, PathBuf, u64)> = Vec::new(); // (src, dst, bytes)
-    let mut total = 0u64;
-    for src in sources {
-        collect_plan(backend, src, dest_dir, &mut plan, &mut total)?;
-    }
-    let mut done = 0u64;
-    // When a directory is auto-renamed on conflict, its children (planned
-    // under the old path) must follow — otherwise they merge into the
-    // pre-existing folder and a cut then deletes the merged copies.
-    let mut renamed_dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (src, planned_dst, bytes) in &plan {
-        let mut dst = planned_dst.clone();
-        for (old, new) in &renamed_dirs {
-            if let Ok(rest) = dst.strip_prefix(old) {
-                dst = new.join(rest);
-            }
-        }
-        if let Some(parent) = dst.parent()
-            && !backend.is_dir(parent)
-        {
-            // create intermediate dirs (best effort, errors surface at copy)
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let dst = if backend.is_dir(&dst) || dst.exists() {
-            let renamed = auto_rename(&dst);
-            if backend.is_dir(src) {
-                renamed_dirs.push((planned_dst.clone(), renamed.clone()));
-            }
-            renamed
-        } else {
-            dst
-        };
-        // directory entries are created, not copied: g_file_copy cannot
-        // copy directories ("Can't recursively copy directory")
-        if backend.is_dir(src) {
-            if let Err(e) = std::fs::create_dir_all(&dst) {
-                return Err(format!("{}: {e}", dst.display()));
-            }
-            continue;
-        }
-        let mut last_report = std::time::Instant::now();
-        let mut current_file_done = 0u64;
-        let result = backend.copy_file(src, &dst, &mut |d, _t| {
-            current_file_done = d;
-            if last_report.elapsed().as_millis() > 100 {
-                last_report = std::time::Instant::now();
-                let _ = tx.unbounded_send(FsEvent::OpProgress {
-                    done_bytes: done + d,
-                    total_bytes: total,
-                    current: src.clone(),
-                });
-            }
-        });
-        match result {
-            Ok(()) => {
-                done += (*bytes).max(current_file_done);
-                let _ = tx.unbounded_send(FsEvent::OpProgress { done_bytes: done, total_bytes: total, current: src.clone() });
-            }
-            Err(e) => return Err(format!("{}: {}", src.display(), e)),
-        }
-    }
-    if cut {
-        // Remove sources deepest-first so dirs are emptied before removal.
-        let mut sorted: Vec<&PathBuf> = sources.iter().collect();
-        sorted.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-        for src in sorted {
-            if src.is_dir() {
-                let _ = std::fs::remove_dir_all(src); // backend.remove handles empty dirs only
-            } else {
-                let _ = backend.remove(src);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn collect_plan(
-    backend: &impl Backend,
-    src: &Path,
-    dst_dir: &Path,
-    plan: &mut Vec<(PathBuf, PathBuf, u64)>,
-    total: &mut u64,
-) -> Result<(), String> {
-    let name = src
-        .file_name()
-        .ok_or_else(|| format!("no filename in {}", src.display()))?;
-    let dst = dst_dir.join(name);
-    if backend.is_dir(src) {
-        plan.push((src.to_path_buf(), dst.clone(), 0));
-        for e in backend.list(src).map_err(|e| e.to_string())? {
-            collect_plan(backend, &e.path, &dst, plan, total)?;
-        }
-    } else {
-        let size = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
-        *total += size;
-        plan.push((src.to_path_buf(), dst, size));
-    }
-    Ok(())
-}
-
-fn auto_rename(dst: &Path) -> PathBuf {
-    let parent = dst.parent().unwrap_or(Path::new("/"));
-    let stem = dst.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = dst.extension().map(|e| e.to_string_lossy().into_owned());
-    for n in 2..1000 {
-        let name = match &ext {
-            Some(ext) if !ext.is_empty() => format!("{} ({}).{}", stem, n, ext),
-            _ => format!("{} ({})", stem, n),
-        };
-        let candidate = parent.join(name);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    dst.to_path_buf()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write as _;
-
-    /// Unique scratch dir under the system temp dir; removed on drop.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(tag: &str) -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "explorer-copy-tree-{tag}-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&p);
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-
-        fn file(&self, rel: &str, content: &str) {
-            let p = self.0.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::File::create(&p).unwrap().write_all(content.as_bytes()).unwrap();
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn run_copy(sources: &[PathBuf], dest_dir: &Path, cut: bool) -> Result<(), String> {
-        let (tx, _rx) = mpsc::unbounded();
-        copy_tree(&VfsBackend::new(), sources, dest_dir, cut, &tx)
-    }
-
-    fn read(p: &Path) -> String {
-        std::fs::read_to_string(p).unwrap()
-    }
-
-    /// Copying a dir onto an existing same-named dir must send the
-    /// children into the renamed folder, not merge them into the
-    /// pre-existing one.
-    #[test]
-    fn copy_dir_conflict_children_follow_rename() {
-        let s = Scratch::new("copy-conflict");
-        s.file("a/f/x.txt", "hello");
-        s.file("b/f/y.txt", "keep");
-        run_copy(&[s.0.join("a/f")], &s.0.join("b"), false).unwrap();
-        assert_eq!(read(&s.0.join("b/f/y.txt")), "keep");
-        assert_eq!(read(&s.0.join("b/f (2)/x.txt")), "hello");
-    }
-
-    /// Cut-paste of a folder into its own parent (the Ctrl+X Ctrl+V
-    /// repro): the renamed copy must carry the children and the
-    /// original must be removed — no merged-then-deleted data loss.
-    #[test]
-    fn cut_paste_same_folder_keeps_content() {
-        let s = Scratch::new("cut-same");
-        s.file("a/f/x.txt", "hello");
-        run_copy(&[s.0.join("a/f")], &s.0.join("a"), true).unwrap();
-        assert!(!s.0.join("a/f").exists());
-        assert_eq!(read(&s.0.join("a/f (2)/x.txt")), "hello");
+        self.inner.open_default(paths)
     }
 }

@@ -13,7 +13,7 @@ use super::message::Message;
 impl Explorer {
     /// An external (or our own) drag was dropped on the window with the
     /// given MIME payload. URI lists become a file drop into the current
-    /// folder — the same commit path as every other drop (§5.4/§12).
+    /// folder — the same commit path as every other drop.
     pub(crate) fn wayland_drop_received(&mut self, mime: String, data: Vec<u8>) {
         if mime == "text/uri-list" {
             let text = String::from_utf8_lossy(&data);
@@ -33,19 +33,19 @@ impl Explorer {
                 Err(reason) => self.status = reason,
             }
         } else if let Ok(text) = String::from_utf8(data) {
-            // non-file drops have no importer yet (§9) — show what came in
+            // non-file drops have no importer yet — show what came in
             let shown: String = text.chars().take(80).collect();
             self.status = format!("received {mime}: {shown}");
         }
     }
 
-    /// §5.1 drop-target feedback: `path` is the innermost target under
+    /// Drop-target feedback: `path` is the innermost target under
     /// the pointer while a drag is active.
     pub(crate) fn drop_targeted(&self, path: &Path) -> bool {
         self.dnd.active() && self.dnd.current().and_then(|t| t.path()) == Some(path)
     }
 
-    /// §5 drag start: the press moved past the threshold on a file-view
+    /// Drag start: the press moved past the threshold on a file-view
     /// row. Drags the whole selection when the row is part of it,
     /// otherwise the row alone (which becomes the selection).
     pub(crate) fn begin_drag(&mut self, i: usize, right: bool) {
@@ -213,8 +213,8 @@ impl Explorer {
         wl.update_visual(visual);
     }
 
-    /// §5.4 drop: revalidate the target and dispatch the file operation
-    /// to the fs worker (§10 — the UI never copies files itself). An
+    /// Drop: revalidate the target and dispatch the file operation
+    /// to the fs worker (the UI never copies files itself). An
     /// action-ambiguous drop (Shift / right-button drag) opens the
     /// action-choice menu instead of committing.
     pub(crate) fn commit_drag(&mut self) -> iced::Task<Message> {
@@ -232,7 +232,7 @@ impl Explorer {
             return iced::Task::none();
         };
         let Some(target) = target else {
-            // released over no target: nothing happens (§5.5 semantics)
+            // released over no target: nothing happens
             self.status = "Drop cancelled".into();
             return iced::Task::none();
         };
@@ -264,7 +264,7 @@ impl Explorer {
         self.perform_drop(sources, target, action)
     }
 
-    /// The action-choice menu for an ambiguous drop (§5.4): every
+    /// The action-choice menu for an ambiguous drop: every
     /// permitted action, the non-ambiguous default in bold (Windows
     /// convention), plus Cancel. The pick executes via `perform_drop`.
     fn open_drop_menu(
@@ -325,7 +325,7 @@ impl Explorer {
         self.menu_popup_open();
     }
 
-    /// §5.4/§12: the single place a drop becomes a file operation.
+    /// The single place a drop becomes a file operation.
     /// Revalidates against the live filesystem, then dispatches the
     /// job to the fs worker (the UI never copies files itself).
     pub(crate) fn perform_drop(
@@ -344,27 +344,15 @@ impl Explorer {
         };
         match action {
             crate::dnd::DropAction::Copy => {
-                self.sched.send(Job::Copy {
-                    sources,
-                    dest_dir: dest,
-                    cut: false,
-                });
-                self.status = "Copying…".into();
+                self.start_transfer(sources, dest, false, crate::fs::ConflictPolicy::Ask);
             }
             crate::dnd::DropAction::Move => {
-                self.sched.send(Job::Copy {
-                    sources,
-                    dest_dir: dest,
-                    cut: true,
-                });
-                self.status = "Moving…".into();
+                self.start_transfer(sources, dest, true, crate::fs::ConflictPolicy::Ask);
             }
             crate::dnd::DropAction::Link => {
-                self.sched.send(Job::Link {
-                    sources,
-                    dest_dir: dest,
-                });
-                self.status = "Creating links…".into();
+                let op = self.sched.next_id();
+                self.sched.send(Job::Link { op, sources, dest_dir: dest });
+                self.op_started(op, crate::fs::OpKind::Link);
             }
             other => {
                 self.status = format!("{other:?} drops are not implemented");

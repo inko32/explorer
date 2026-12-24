@@ -224,6 +224,15 @@ fn drag_icon_badge(state: &Explorer, skin: skin::Skin) -> Option<Element<'static
     )
 }
 
+/// The folder view, or the This PC overview (Windows "/").
+fn content_view(state: &Explorer, skin: skin::Skin, width: f32) -> Element<'_, Message> {
+    if state.is_this_pc() {
+        crate::this_pc::view(state, skin, width)
+    } else {
+        crate::folder::file_view(state, skin, width)
+    }
+}
+
 pub fn view(state: &Explorer) -> Element<'_, Message> {
     // border widths: constant physical size unless the theme says they
     // follow the DPI (published every view)
@@ -263,7 +272,7 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
     let (nav_w, side_w) = state.layout_widths();
     if nav_w > 0.0 {
         let nav = crate::nav_pane::nav_pane(state, skin, nav_w);
-        let fv = crate::folder::file_view(state, skin, content_w - nav_w - side_w);
+        let fv = content_view(state, skin, content_w - nav_w - side_w);
         // nav/folder boundary: 2px colorless – 1px separator – 1px
         // colorless (the separator keeps a constant physical width);
         // the whole strip is the splitter drag target
@@ -294,7 +303,7 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
     } else {
         // the nav-gap spacer belongs to the folder view: it shows even
         // with the nav pane hidden
-        let fv = crate::folder::file_view(state, skin, content_w - side_w);
+        let fv = content_view(state, skin, content_w - side_w);
         let mut main: iced::widget::Row<Element<'_, Message>> = row![
             spacer(state.ribbon.nav_gap(), skin, false),
             container(fv).width(Length::Fill).height(Length::Fill)
@@ -554,6 +563,13 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
         // context menu above everything: in-window
         // by default, overlay layer with menu.yaml layout.popup; the
         // Wayland xdg_popup host replaces both (menu drawn off-window)
+        if let Some(el) = crate::dialog::infotip(state, skin) {
+            s = s.push(el);
+        }
+        // a modal dialog sits above everything, menus included
+        if let Some(el) = crate::dialog::layer(state, skin) {
+            return s.push(el).boxed();
+        }
         if let Some(open) = &state.menu {
             if state.menu_popup {
                 // hosted by the side-channel popup — nothing in-window
@@ -568,6 +584,13 @@ pub fn view(state: &Explorer) -> Element<'_, Message> {
         }
         s.boxed()
     } else {
+        if let Some(el) = crate::dialog::layer(state, skin) {
+            return stack![framed, el].boxed();
+        }
+        let framed = match crate::dialog::infotip(state, skin) {
+            Some(tip) => stack![framed, tip].boxed(),
+            None => framed,
+        };
         // context menu above everything: in-window unless hosted by
         // the side-channel popup — same rule as the self_border branch
         // above. The in-window host flips at the WINDOW's right edge

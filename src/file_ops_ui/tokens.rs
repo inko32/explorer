@@ -1,7 +1,7 @@
-//! Theme tokens for the file-operation dialogs (spec §2).
+//! Theme tokens for the file-operation dialogs.
 //!
 //! Only the light and dark token sets are implemented here; the accent
-//! ramp is fixed to the default Windows 11 blue (spec §2.2 fallback) and
+//! ramp is fixed to the default Windows 11 blue (spec fallback) and
 //! high contrast / inactive-window fades are out of scope at this stage.
 //! Values are the measured light ones and the proposed dark ones.
 
@@ -22,7 +22,7 @@ fn rgb(hex: u32) -> Color {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)] // the table is kept complete per spec §2
+#[allow(dead_code)] // the table is kept complete
 pub struct Tokens {
     pub mode: Mode,
     // surfaces
@@ -69,7 +69,7 @@ pub struct Tokens {
     pub subtle_pressed: Color,
     pub tooltip_fill: Color,
     pub tooltip_border: Color,
-    // progress / state colors (semantic, never accent — spec §2.7)
+    // progress / state colors (semantic, never accent — spec )
     pub progress_border: Color,
     pub progress_track: Color,
     pub progress_fill: Color,

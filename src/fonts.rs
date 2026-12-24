@@ -361,10 +361,7 @@ impl FontSizes {
     /// Load the font sizes: user file overrides the embedded copy; a
     /// broken file falls back to the defaults (all 12px).
     pub fn load() -> Self {
-        let text = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .and_then(|h| std::fs::read_to_string(h.join(".config/explorer/fonts.yaml")).ok())
-            .unwrap_or_else(|| include_str!("../assets/fonts.yaml").to_string());
+        let text = crate::config::text("fonts.yaml", include_str!("../assets/fonts.yaml"));
         match serde_yaml::from_str::<FontSizes>(&text) {
             Ok(mut f) => {
                 if f.family.is_empty() {

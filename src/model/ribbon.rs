@@ -1,7 +1,6 @@
 //! Ribbon commanding update logic: the context the ribbon evaluates
-//! against, custom shell commands (`{cwd}`/`{selection}` placeholders)
-//! and the framework event round-trip. The `handle` match delegates
-//! here.
+//! against and the framework event round-trip. The `handle` match
+//! delegates here.
 
 use iced::Task;
 
@@ -23,20 +22,51 @@ impl Explorer {
         Task::batch(tasks)
     }
 
-    /// Run a shell script via `sh -c` (`{cwd}`/`{selection}`
-    /// placeholders expanded first).
-    pub(crate) fn run_shell(&mut self, script: String) -> Task<Message> {
-        let expanded = self.expand_placeholders(&script);
-        match std::process::Command::new("sh")
-            .arg("-c")
-            .arg(expanded)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(_) => {}
-            Err(e) => self.status = format!("shell: {e}"),
+    /// Open a terminal in the current folder: `$TERMINAL` first, then
+    /// the usual emulators (Windows: Windows Terminal, then cmd).
+    pub(crate) fn open_terminal(&mut self) -> Task<Message> {
+        let cwd = self.cwd.clone();
+        #[cfg(windows)]
+        let candidates: Vec<Vec<String>> = vec![
+            vec!["wt".into(), "-d".into(), cwd.to_string_lossy().into_owned()],
+            vec!["cmd".into(), "/C".into(), "start".into(), "cmd".into()],
+        ];
+        #[cfg(not(windows))]
+        let candidates: Vec<Vec<String>> = {
+            let mut v: Vec<Vec<String>> = Vec::new();
+            if let Ok(t) = std::env::var("TERMINAL")
+                && !t.trim().is_empty()
+            {
+                v.push(vec![t]);
+            }
+            v.extend(
+                [
+                    &["x-terminal-emulator"][..],
+                    &["konsole"],
+                    &["gnome-terminal"],
+                    &["xfce4-terminal"],
+                    &["kitty"],
+                    &["alacritty"],
+                    &["foot"],
+                    &["xterm"],
+                ]
+                .iter()
+                .map(|a| a.iter().map(|s| s.to_string()).collect()),
+            );
+            v
+        };
+        for argv in candidates {
+            let mut cmd = std::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..])
+                .current_dir(&cwd)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Ok(child) = cmd.spawn() {
+                reap(child);
+                return Task::none();
+            }
         }
+        self.status = "No terminal found (set $TERMINAL)".into();
         Task::none()
     }
 
@@ -57,26 +87,19 @@ impl Explorer {
             has_archive: sel_has(&|e: &fs::Entry| fs::archive::is_archive_path(&e.path)),
             has_image,
             has_selection: !self.selected.is_empty(),
-            searching: self.search_active || self.search_query.is_some(),
+            searching: self.search_active || self.search.is_some(),
         }
-    }
-
-    pub(crate) fn expand_placeholders(&self, script: &str) -> String {
-        fn q(s: &str) -> String {
-            format!("'{}'", s.replace('\'', "'\\''"))
-        }
-        let selection = self
-            .selected
-            .iter()
-            .filter_map(|&i| self.entries.get(i))
-            .map(|e| q(&e.path.to_string_lossy()))
-            .collect::<Vec<_>>()
-            .join(" ");
-        script
-            .replace("{cwd}", &q(&self.cwd.to_string_lossy()))
-            .replace("{selection}", &selection)
-            .replace("{selection_count}", &self.selected.len().to_string())
     }
 
     // ---- context menus ----
+}
+
+/// Wait for a spawned child on a throwaway thread so it never lingers
+/// as a zombie until explorer exits.
+fn reap(mut child: std::process::Child) {
+    let _ = std::thread::Builder::new()
+        .name("explorer-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
 }

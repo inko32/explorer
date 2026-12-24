@@ -91,6 +91,12 @@ pub enum Message {
     /// Escape / click-away: leave search edit mode (the submitted
     /// query text stays in the box).
     CancelSearch,
+    /// Stop the running search worker; the results found so far stay
+    /// (status-bar Stop button, first Escape while searching).
+    HaltSearch,
+    /// Close the search results and go back to the folder listing
+    /// (the X button that replaces the magnifier while results show).
+    StopSearch,
     Navigate(PathBuf),
     /// Nav-pane row clicked: marks the nav pane as the active pane,
     /// then navigates.
@@ -159,7 +165,7 @@ pub enum Message {
     /// Gallery hover preview: temporarily switch the view step
     /// (`Some`) and revert to the committed step on leave (`None`).
     PreviewView(Option<u8>),
-    /// Ctrl+scroll over the file view: accumulated wheel delta in §7
+    /// Ctrl+scroll over the file view: accumulated wheel delta in
     /// units (Lines converted to notch deltas, Pixels as-is).
     WheelZoom(f32),
     /// Right-click a file-view item.
@@ -212,7 +218,7 @@ pub enum Message {
     /// Toggle the side pane right of the folder view (mutually
     /// exclusive: Preview XOR Details XOR none).
     ToggleSidePane(crate::pane::Mode),
-    /// Toggle the Details compact mode (24px rows instead of 32, §8.1).
+    /// Toggle the Details compact mode (24px rows instead of 32).
     ToggleDetailsCompact,
     /// Press on a Details column split handle: start a column drag.
     ColumnSplitBegin(usize),
@@ -257,13 +263,81 @@ pub enum Message {
         dest: PathBuf,
         cut: bool,
     },
-    /// Run a shell script via `sh -c` (`{cwd}`/`{selection}` placeholders).
-    RunShell(String),
-    /// Permanently delete the selection (no trash).
+    /// Permanently delete the selection: opens a confirmation first.
     DeletePermanent,
+    /// Input for the open dialog (see `model::dialog`).
+    Dialog(super::dialog::DialogMsg),
+    /// Stop all running file operations after the current file.
+    CancelOperation,
+    Undo,
+    Redo,
+    /// Properties of the selection (or of the current folder).
+    Properties,
+    /// "Open with" for the selected files.
+    OpenWith,
+    Print,
+    /// Extract the selected archive into the current folder.
+    ExtractHere,
+    Compress(crate::fs::archive::Format),
+    NewTextFile,
+    /// Toggle the hidden attribute of the selection.
+    HideSelected,
+    /// Pin a folder to Quick access; None = the selected folder, else
+    /// the current one.
+    Pin(Option<PathBuf>),
+    Unpin(PathBuf),
+    ToggleExtensions,
+    /// Keyboard type-ahead: jump to the next item starting with the typed
+    /// text.
+    TypeAhead(String),
+    /// Home / End / PageUp / PageDown in the file view.
+    FocusJump(Jump),
+    NewWindow,
+    ToggleFullscreen,
+    /// Keyboard zoom: one step larger (+1) or smaller (-1).
+    ZoomStep(i8),
+    /// Search scope: true = include subfolders.
+    SearchRecursive(bool),
+    /// Periodic check of the current folder for outside changes.
+    WatchTick,
+    /// Modification time of a folder (answer to `WatchTick`).
+    DirStamp(PathBuf, Option<std::time::SystemTime>),
+    /// Hover-tip timer.
+    TipTick,
+    /// Slow hover-tip details (folder contents, image size) for a path.
+    TipInfo(PathBuf, Option<String>),
+    /// Preview pane content loaded off the UI thread.
+    PreviewLoaded(PathBuf, crate::pane::Content),
+    /// Create links to the clipboard items in the current folder.
+    PasteLink,
+    ClearSearchHistory,
+    /// Show the selected search result in its folder.
+    OpenFileLocation,
+    /// Set the execute bits (unix) on the selected files.
+    MakeExecutable,
+    ToggleReadOnly,
+    /// Show only one kind of file (None = all).
+    KindFilter(Option<Kind>),
+    OpenSettingsFolder,
+    /// Open the selected files with their default applications.
+    PlaySelection,
+    /// Rotate the selected images (true = clockwise) and save them.
+    Rotate(bool),
+    Rotated(Result<(), String>),
+    /// Open a terminal in the current folder (first one found).
+    OpenTerminal,
+    /// Copy the selected paths (or the current folder) to the system
+    /// clipboard, one per line.
+    CopyPath,
+    /// Open the selection (Enter): first folder navigates, files open.
+    OpenSelection,
+    /// Ribbon "Ascending" / "Descending" (true = ascending).
+    SetSortDir(bool),
     ToggleHidden,
     RenameInput(String),
     Status(String),
+    /// Does nothing (input swallowed by a modal layer).
+    Noop,
     Event(iced::Event),
     FsEvent(FsEvent),
     /// Wayland side-channel event (drag-in hover/drop, drag-out
@@ -312,8 +386,8 @@ pub enum Message {
     /// View → Options toggle: switch directly to the Win8.1 frame (and
     /// back to the Win8 frame when pressed again).
     ToggleFrame81,
-    /// TEMP: paint the folder-view backdrop rectangle with a rainbow
-    /// gradient (View-tab ribbon toggle).
+    /// Debug: rainbow gradient behind the folder view, to check which
+    /// layers are translucent (View tab).
     ToggleRainbow,
     /// Toggle the QAT between the title bar ("above") and below the ribbon.
     ToggleQatDock,
@@ -358,4 +432,42 @@ pub enum ClipMode {
 pub enum NavSection {
     Favorites,
     Network,
+}
+
+/// Keyboard jumps in the file view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Jump {
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+/// File kinds for the ribbon filters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Documents,
+    Spreadsheets,
+    Presentations,
+    Images,
+    Videos,
+    Pdf,
+}
+
+impl Kind {
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Kind::Documents => &["doc", "docx", "odt", "rtf", "txt", "md"],
+            Kind::Spreadsheets => &["xls", "xlsx", "ods", "csv"],
+            Kind::Presentations => &["ppt", "pptx", "odp"],
+            Kind::Images => &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "tif", "tiff"],
+            Kind::Videos => &["mp4", "mkv", "webm", "avi", "mov"],
+            Kind::Pdf => &["pdf"],
+        }
+    }
+
+    pub fn matches(self, name: &str) -> bool {
+        name.rsplit_once('.')
+            .is_some_and(|(_, e)| self.extensions().contains(&e.to_ascii_lowercase().as_str()))
+    }
 }

@@ -10,7 +10,11 @@ use crate::fs::{self, FsEvent, Job};
 use super::dnd::PressArm;
 use super::folder::{ColDrag, ColReorder};
 use super::format::type_label;
+use super::dialog::Dialog;
 use super::message::{ClipMode, FrameStyle, Message, NavSection, Pane, SortBy};
+use super::search::Search;
+use super::tip::Tip;
+use super::undo::UndoOp;
 use super::nav::NavTree;
 
 /// Default address/search split: the search box takes 180 of the
@@ -56,6 +60,16 @@ pub struct Marquee {
     pub(crate) py: f32,
 }
 
+/// A file operation in flight (for progress and cancel).
+#[derive(Debug, Clone)]
+pub struct RunningOp {
+    pub id: fs::OpId,
+    pub kind: fs::OpKind,
+    pub done: u64,
+    pub total: u64,
+    pub current: Option<PathBuf>,
+}
+
 pub struct Explorer {
     pub window: Option<iced::window::Id>,
     pub cwd: PathBuf,
@@ -90,7 +104,7 @@ pub struct Explorer {
     /// Icons come from the system Breeze theme instead of the embedded
     /// explorer pack (View → Options “Breeze icons”).
     pub breeze_icons: bool,
-    /// TEMP: rainbow gradient on the folder-view backdrop rectangle.
+    /// Debug rainbow backdrop (see `Message::ToggleRainbow`).
     pub rainbow: bool,
     /// Window has keyboard focus; when false, selections fade to gray
     /// and the ribbon goes inert.
@@ -121,7 +135,7 @@ pub struct Explorer {
     pub(crate) crumb_hover: Option<(usize, bool)>,
     /// Breadcrumb segment whose subfolder listing is in flight (the
     /// BarListed event with this path opens the dropdown).
-    bar_listing: Option<PathBuf>,
+    pub(crate) bar_listing: Option<PathBuf>,
     /// Address edit mode: `Some(buffer)` while the address bar shows an
     /// editable full path.
     pub(crate) address_edit: Option<String>,
@@ -129,9 +143,6 @@ pub struct Explorer {
     pub(crate) search_active: bool,
     /// Search box buffer (kept when edit mode ends, like Win8).
     pub(crate) search_text: String,
-    /// The submitted query — drives the placeholder text in the folder
-    /// pane until real search lands.
-    pub(crate) search_query: Option<String>,
     pub maximized: bool,
     /// Caption-button hover bits (bit 0 = minimize, 1 = maximize); only
     /// the Win8.1 frame uses them (glyph color swap on hover).
@@ -157,6 +168,31 @@ pub struct Explorer {
     /// Win8 double border vs Win10 1px border.
     pub frame_style: FrameStyle,
     pub clipboard: Option<(ClipMode, Vec<PathBuf>)>,
+    /// The open modal dialog.
+    pub(crate) dialog: Option<Dialog>,
+    /// File operations sent and not finished yet (Escape cancels them).
+    pub(crate) ops: Vec<RunningOp>,
+    pub(crate) undo_stack: Vec<UndoOp>,
+    pub(crate) redo_stack: Vec<UndoOp>,
+    /// Ops started by undo/redo (not recorded again when they finish).
+    pub(crate) replaying: std::collections::HashSet<fs::OpId>,
+    /// Paths to select once they show up in the next listing (paste,
+    /// rename and extract results).
+    pub(crate) pending_select: Vec<PathBuf>,
+    /// The running/shown search (results replace the listing).
+    pub(crate) search: Option<Search>,
+    /// Search subfolders too.
+    pub(crate) search_recursive: bool,
+    pub(crate) tip: Option<Tip>,
+    /// Type-ahead text and when it was last extended.
+    pub(crate) typeahead: Option<(String, std::time::Instant)>,
+    /// Persisted settings (saved on exit).
+    pub(crate) settings: crate::config::Settings,
+    /// Modification time of `cwd` at the last check (outside changes).
+    pub(crate) cwd_stamp: Option<std::time::SystemTime>,
+    pub(crate) fullscreen: bool,
+    /// Ribbon kind filter applied to listings and search results.
+    pub(crate) kind_filter: Option<super::message::Kind>,
     /// Folder view configuration (`assets/folder-view.yaml`,
     /// step sizes, layout metrics, enabled mask.
     pub view_cfg: crate::view_step::ViewCfg,
@@ -165,19 +201,19 @@ pub struct Explorer {
     /// Committed view step while a gallery hover preview temporarily
     /// overrides `view_index` (None = no preview active).
     pub preview_view: Option<u8>,
-    /// §6 enabled mask (resolved from folder-view.yaml at startup).
+    /// Enabled mask (resolved from folder-view.yaml at startup).
     #[allow(dead_code)] // the config is read via view_cfg.mask(); this
     // cache is for the future per-folder masks
     view_mask: u64,
-    /// §7 wheel-delta accumulator (reset when Ctrl is released).
+    /// Wheel-delta accumulator (reset when Ctrl is released).
     pub(crate) zoom_acc: f32,
-    /// §7 rate limit: time of the last zoom step.
+    /// Rate limit: time of the last zoom step.
     pub(crate) zoom_step_at: Option<std::time::Instant>,
-    /// §10 per-folder stored view index (session persistence).
+    /// Per-folder stored view index (session persistence).
     pub(crate) folder_views: std::collections::HashMap<PathBuf, u8>,
-    /// §8.1 Details compact mode (24px rows); compact is the default.
+    /// Details compact mode (24px rows); compact is the default.
     pub details_compact: bool,
-    /// §8.3 icon-top: estimated wrapped label line count per entry
+    /// Icon-top: estimated wrapped label line count per entry
     /// (1..=cap), driving the dynamic row heights. Depends only on the
     /// names and the step's cell width, so it is refreshed when the
     /// entries (or their order) or the view step change — not on pane
@@ -217,7 +253,7 @@ pub struct Explorer {
     pub fonts: crate::fonts::FontSizes,
     /// The ribbon (rs-ribbon framework + explorer commanding).
     pub ribbon: crate::ribbon::Ribbon,
-    /// File-view scroll offsets (List scrolls horizontally, §8.1).
+    /// File-view scroll offsets (List scrolls horizontally).
     pub scroll_x: f32,
     pub scroll_y: f32,
     pub viewport_h: f32,
@@ -256,13 +292,15 @@ pub struct Explorer {
     pub(crate) last_free_click: Option<std::time::Instant>,
     pub loading: bool,
     pub volumes: Vec<fs::Volume>,
+    /// Drive details for the This PC overview (filled per drive).
+    pub drives: Vec<fs::DriveInfo>,
     /// Navigation pane tree (expanded nodes + cached children).
     pub nav: NavTree,
     /// The cwd changed but volumes/listings were not known yet: re-run
     /// the nav-tree reveal when the data arrives.
     pub(crate) request_reveal: bool,
     pub(crate) sched: fs::Scheduler,
-    pending_rename: Option<String>,
+    pub(crate) pending_rename: Option<String>,
     /// Left-press on a file-view row that may become a drag.
     pub(crate) press: Option<PressArm>,
     /// The active drag session manager.
@@ -289,7 +327,7 @@ pub struct Explorer {
 
 impl Explorer {
     pub fn new() -> Self {
-        let (sched, ev_rx) = fs::spawn();
+        let (sched, ev_rx) = fs::spawn().unwrap_or_else(|e| panic!("cannot start the file system workers: {e}"));
         let _ = crate::FS_STREAM_RX.set(std::sync::Mutex::new(Some(ev_rx)));
         // the DnD event channel must exist before the app starts so the
         // subscription stream picks it up; the thread connects later
@@ -365,7 +403,6 @@ impl Explorer {
             address_edit: None,
             search_active: false,
             search_text: String::new(),
-            search_query: None,
             maximized: false,
             cap_hover: 0,
             ctrl_held: false,
@@ -379,6 +416,20 @@ impl Explorer {
             // toggle still switches between it and the Win8 frame)
             frame_style: FrameStyle::Win81,
             clipboard: None,
+            dialog: None,
+            ops: Vec::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            replaying: Default::default(),
+            pending_select: Vec::new(),
+            search: None,
+            search_recursive: true,
+            tip: None,
+            typeahead: None,
+            settings: crate::config::startup().clone(),
+            cwd_stamp: None,
+            fullscreen: false,
+            kind_filter: None,
             view_cfg,
             view_index,
             preview_view: None,
@@ -423,6 +474,7 @@ impl Explorer {
             last_free_click: None,
             loading: false,
             volumes: Vec::new(),
+            drives: Vec::new(),
             nav: NavTree::new(),
             request_reveal: false,
             sched,
@@ -439,8 +491,12 @@ impl Explorer {
                 if spec.disabled_style
                     == crate::ribbon::spec::DisabledStyle::GrayScaledFaded
         );
+        s.apply_settings();
         s.request_listing();
         s.sched.send(Job::Volumes);
+        if let Some(w) = crate::config::warnings().into_iter().next() {
+            s.status = w;
+        }
         // Startup runs before volumes/listings arrive, so the reveal defers
         // via request_reveal; the returned scroll Task has no tree to act on
         // yet and is intentionally dropped.
@@ -476,9 +532,23 @@ impl Explorer {
         }
     }
 
+    /// Windows: "/" is not a folder but the This PC overview (drive
+    /// tiles; see this_pc.rs). Unix keeps "/" as the real root folder.
+    pub fn is_this_pc(&self) -> bool {
+        cfg!(windows) && self.cwd == Path::new("/")
+    }
+
+    /// Ask the workers for label/kind/space of every known drive.
+    pub(crate) fn request_drive_info(&mut self) {
+        let mounts: Vec<PathBuf> = self.volumes.iter().map(|v| v.mount.clone()).filter(|m| m != Path::new("/")).collect();
+        if !mounts.is_empty() {
+            self.sched.send(Job::DriveInfo(mounts));
+        }
+    }
+
     pub fn title(&self) -> String {
         if self.cwd == Path::new("/") {
-            "Computer".into()
+            if cfg!(windows) { "This PC".into() } else { "Computer".into() }
         } else {
             self.cwd
                 .file_name()
@@ -520,7 +590,19 @@ impl Explorer {
         }
     }
 
-    fn request_listing(&mut self) {
+    pub(crate) fn request_listing(&mut self) {
+        if self.is_this_pc() {
+            // no listing: nothing selectable that file commands (Delete,
+            // Ctrl+A …) could act on; the drive tiles come from the
+            // volumes + per-drive details instead
+            self.entries.clear();
+            self.selected.clear();
+            self.focus_item = None;
+            self.loading = false;
+            self.sched.send(Job::Volumes);
+            self.request_drive_info();
+            return;
+        }
         self.sched.send(Job::List(self.cwd.clone()));
         self.loading = true;
     }
@@ -531,7 +613,10 @@ impl Explorer {
         }
         push_history(&mut self.back, self.cwd.clone());
         self.forward.clear();
+        self.stop_search(false);
         self.cwd = path;
+        self.cwd_stamp = None;
+        self.tip = None;
         self.selected.clear();
         self.renaming = None;
         self.press = None;
@@ -613,7 +698,7 @@ impl Explorer {
     /// The subfolder dropdown for a breadcrumb segment: one entry per
     /// child directory (the listing ran off the UI thread in the
     /// CrumbArrow task).
-    fn crumb_menu(&mut self, prefix: PathBuf, dirs: Vec<PathBuf>) {
+    pub(crate) fn crumb_menu(&mut self, prefix: PathBuf, dirs: Vec<PathBuf>) {
         if dirs.is_empty() {
             self.status = format!("{} has no subfolders", prefix.display());
             return;
@@ -723,7 +808,7 @@ impl Explorer {
 
     /// Width of the file-view pane (window minus frame, nav pane, side
     /// pane and scrollbar strip) — the same math ui.rs uses to lay out
-    /// the main row. The model needs it for the §9 scroll anchor (grid
+    /// the main row. The model needs it for the scroll anchor (grid
     /// columns depend on the width).
     pub(crate) fn file_pane_width(&self) -> f32 {
         let (_, fr, _, fl) = crate::border::frame_insets_pub(self.self_border, self.frame_style, self.maximized);
@@ -770,9 +855,102 @@ impl Explorer {
         }
     }
 
-    /// Sort entries: directories first, then by the active key in the
-    /// active direction (`sort_asc`).
+    /// Restore the persisted UI state (startup).
+    fn apply_settings(&mut self) {
+        let st = self.settings.clone();
+        self.dark = st.dark;
+        self.show_hidden = st.show_hidden;
+        self.maximized = st.maximized;
+        if let Some(v) = st.view_index.filter(|v| *v < self.view_cfg.steps()) {
+            self.view_index = v;
+        }
+        self.sort = match st.sort.as_str() {
+            "size" => SortBy::Size,
+            "type" => SortBy::Type,
+            "modified" => SortBy::Modified,
+            _ => SortBy::Name,
+        };
+        self.sort_asc = st.sort_asc;
+        self.pane = match st.pane.as_str() {
+            "preview" => crate::pane::Mode::Preview,
+            "details" => crate::pane::Mode::Details,
+            _ => crate::pane::Mode::None,
+        };
+        if let Some(w) = st.pane_width {
+            self.pane_width = w;
+        }
+        if let Some(w) = st.nav_width {
+            self.nav_width = w;
+        }
+        if let Some(b) = st.self_border {
+            self.self_border = b;
+        }
+        crate::config::set_pinned(st.pinned);
+    }
+
+    /// Write the UI state to settings.yaml (on exit).
+    fn save_settings(&mut self) {
+        let s = &mut self.settings;
+        s.window_w = self.win_w;
+        s.window_h = self.win_h;
+        s.maximized = self.maximized;
+        s.dark = self.dark;
+        s.show_hidden = self.show_hidden;
+        s.view_index = Some(self.view_index);
+        s.sort = match self.sort {
+            SortBy::Name => "name",
+            SortBy::Size => "size",
+            SortBy::Type => "type",
+            SortBy::Modified => "modified",
+        }
+        .into();
+        s.sort_asc = self.sort_asc;
+        s.pane = match self.pane {
+            crate::pane::Mode::None => "none",
+            crate::pane::Mode::Preview => "preview",
+            crate::pane::Mode::Details => "details",
+        }
+        .into();
+        s.pane_width = Some(self.pane_width);
+        s.nav_width = Some(self.nav_width);
+        s.self_border = Some(self.self_border);
+        if let Err(e) = s.save() {
+            eprintln!("settings: {e}");
+        }
+    }
+
+    /// Sort entries in place and keep every index-based piece of state
+    /// (selection, focus item, range anchor, inline rename) on the same
+    /// *items*: those are positions into `entries`, so a plain reorder
+    /// would silently move the selection onto other files.
     pub fn apply_sort(&mut self) {
+        let path_of = |s: &Self, i: usize| s.entries.get(i).map(|e| e.path.clone());
+        let sel: std::collections::HashSet<PathBuf> =
+            self.selected.iter().filter_map(|&i| path_of(self, i)).collect();
+        let focus = self.focus_item.and_then(|i| path_of(self, i));
+        let anchor = self.sel_anchor.and_then(|i| path_of(self, i));
+        let rename = self
+            .renaming
+            .take()
+            .and_then(|(i, buf)| path_of(self, i).map(|p| (p, buf)));
+        self.sort_entries();
+        let index_of = |s: &Self, p: &PathBuf| s.entries.iter().position(|e| &e.path == p);
+        self.selected = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| sel.contains(&e.path))
+            .map(|(i, _)| i)
+            .collect();
+        self.focus_item = focus.and_then(|p| index_of(self, &p)).or(self.focus_item);
+        self.sel_anchor = anchor.and_then(|p| index_of(self, &p));
+        self.renaming = rename.and_then(|(p, buf)| index_of(self, &p).map(|i| (i, buf)));
+    }
+
+    /// Sort entries: directories first, then by the active key in the
+    /// active direction (`sort_asc`). Index-based state is NOT remapped —
+    /// callers that keep a selection use [`Self::apply_sort`].
+    pub(crate) fn sort_entries(&mut self) {
         let sort = self.sort;
         let asc = self.sort_asc;
         self.entries.sort_by(|a, b| {
@@ -782,7 +960,7 @@ impl Explorer {
                 return bd.cmp(&ad);
             }
             let ord = match sort {
-                SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortBy::Name => super::format::natural_cmp(&a.name, &b.name),
                 SortBy::Size => a.size.cmp(&b.size),
                 SortBy::Type => type_label(a).cmp(type_label(b)),
                 SortBy::Modified => a.modified.cmp(&b.modified),
@@ -795,6 +973,18 @@ impl Explorer {
 
     /// (Re)compute the cached icon-top label line counts for the
     /// current entries and view step (empty for other families).
+    /// The label shown for `e`: the name without its extension when
+    /// extensions are hidden (folders and dot-files keep theirs).
+    pub(crate) fn display_name<'e>(&self, e: &'e crate::fs::Entry) -> &'e str {
+        if self.settings.show_extensions || e.is_dir() {
+            return &e.name;
+        }
+        match e.name.rfind('.') {
+            Some(i) if i > 0 => &e.name[..i],
+            _ => &e.name,
+        }
+    }
+
     pub(crate) fn refresh_it_label_lines(&mut self) {
         self.it_label_lines = self.estimate_it_label_lines(self.view_index);
     }
@@ -811,7 +1001,7 @@ impl Explorer {
             .iter()
             .map(|e| {
                 crate::text_metrics::hard_wrap_count(
-                    &e.name,
+                    self.display_name(e),
                     label_w,
                     m.lines as usize,
                     font,
@@ -823,7 +1013,7 @@ impl Explorer {
 
     /// Label line counts for any step index: the cache when it matches
     /// the current one, otherwise a fresh estimate (used for the OLD
-    /// layout while §9 view-switch anchoring).
+    /// layout while view-switch anchoring).
     pub(crate) fn it_lines_for(&self, index: u8) -> Vec<u8> {
         if index == self.view_index {
             self.it_label_lines.clone()
@@ -840,150 +1030,29 @@ impl Explorer {
             .collect()
     }
 
-    fn handle_fs_event(&mut self, ev: FsEvent) {
-        match ev {
-            FsEvent::BarListed { path, result } => {
-                // only the listing the bar is waiting for opens a menu
-                if self.bar_listing.take().as_deref() != Some(path.as_path()) {
-                    return;
-                }
-                if let Ok(entries) = &result {
-                    self.nav.store(&path, entries, self.show_hidden, &self.sched);
-                    let show_hidden = self.show_hidden;
-                    let mut dirs: Vec<PathBuf> = entries
-                        .iter()
-                        .filter(|e| e.is_dir() && (show_hidden || !e.is_hidden))
-                        .map(|e| e.path.clone())
-                        .collect();
-                    dirs.sort_by_key(|p| {
-                        p.file_name()
-                            .map(|n| n.to_string_lossy().to_lowercase())
-                            .unwrap_or_default()
-                    });
-                    self.crumb_menu(path, dirs);
-                } else if let Err(e) = &result {
-                    self.status = e.clone();
-                }
-            }
-            FsEvent::Listed { path, result } => {
-                // every listing also feeds the nav tree cache (folders/archives only)
-                if let Ok(entries) = &result {
-                    self.nav.store(&path, entries, self.show_hidden, &self.sched);
-                }
-                if path == self.cwd {
-                    self.loading = false;
-                    match result {
-                        Ok(entries) => {
-                            let show_hidden = self.show_hidden;
-                            self.entries = entries
-                                .into_iter()
-                                .filter(|e| show_hidden || !e.is_hidden)
-                                .collect();
-                            self.apply_sort();
-                            self.selected.clear();
-                            // the idle selector restarts on the first
-                            // item, invisible until keyboard navigation
-                            self.focus_item = (!self.entries.is_empty()).then_some(0);
-                            self.focus_shown = false;
-                            self.hovered = None;
-                            self.renaming = None;
-                            if let Ok(pat) = std::env::var("EXPLORER_DEBUG_SELECT") {
-                                for (i, e) in self.entries.iter().enumerate() {
-                                    if e.name.contains(&pat) {
-                                        self.selected.insert(i);
-                                    }
-                                }
-                            }
-                            if let Some(name) = self.pending_rename.take()
-                                && let Some(i) = self.entries.iter().position(|e| e.name == name)
-                            {
-                                self.selected.insert(i);
-                                self.focus_item = Some(i);
-                                self.renaming = Some((i, name));
-                            }
-                        }
-                        Err(e) => {
-                            self.entries.clear();
-                            self.status = e;
-                        }
-                    }
-                }
-            }
-            FsEvent::Volumes(v) => self.volumes = v,
-            FsEvent::DirCreated { parent, result } => {
-                if parent == self.cwd {
-                    if let Ok(name) = result {
-                        self.pending_rename = Some(name);
-                    }
-                    self.request_listing();
-                }
-            }
-            FsEvent::Renamed { result } => {
-                if let Err(e) = result {
-                    self.status = format!("Rename failed: {e}");
-                }
-                self.request_listing();
-            }
-            FsEvent::Trashed { result } | FsEvent::Deleted { result } => {
-                if let Err(e) = result {
-                    self.status = format!("Delete failed: {e}");
-                }
-                self.request_listing();
-            }
-            FsEvent::Linked { result } => {
-                match result {
-                    Ok(n) => {
-                        self.status = format!("Created {n} link{}", if n == 1 { "" } else { "s" })
-                    }
-                    Err(e) => self.status = format!("Link failed: {e}"),
-                }
-                self.request_listing();
-            }
-            FsEvent::OpProgress {
-                done_bytes,
-                total_bytes,
-                current,
-            } => {
-                let pct = (done_bytes * 100).checked_div(total_bytes).unwrap_or(0);
-                self.status = format!(
-                    "Copying {} — {}%",
-                    current
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    pct
-                );
-            }
-            FsEvent::OpDone { result } => {
-                if let Err(e) = result {
-                    self.status = format!("Operation failed: {e}");
-                } else {
-                    self.status.clear();
-                }
-                self.request_listing();
-            }
-        }
-    }
-
     /// Keep the side-pane preview cache in sync with the selection
     /// (cheap key compare; reloads only when the selection changes).
-    fn sync_pane(&mut self) {
+    fn sync_pane(&mut self) -> iced::Task<Message> {
         if self.pane == crate::pane::Mode::None {
-            return;
+            return iced::Task::none();
         }
-        let sel = self
-            .selected
-            .iter()
-            .next()
-            .and_then(|&i| self.entries.get(i));
+        let sel = self.selected.iter().next().and_then(|&i| self.entries.get(i));
         let key = sel.map(|e| e.path.clone());
-        if key != self.pane_key {
-            self.pane_key = key;
-            self.pane_content = match sel {
-                Some(e) => crate::pane::load(&e.path, e.is_dir()),
-                None => crate::pane::Content::None,
-            };
+        if key == self.pane_key {
+            return iced::Task::none();
         }
+        self.pane_key = key;
+        self.pane_content = crate::pane::Content::None;
+        let Some(e) = sel else { return iced::Task::none() };
+        // file reads and image decoding stay off the UI thread
+        let (path, is_dir) = (e.path.clone(), e.is_dir());
+        iced::Task::perform(
+            async move {
+                let c = crate::pane::load(&path, is_dir);
+                (path, c)
+            },
+            |(p, c)| Message::PreviewLoaded(p, c),
+        )
     }
 
     /// True while any pointer-drag interaction is live: the raw
@@ -1008,7 +1077,7 @@ impl Explorer {
         // auto-activation (the user just clicked a tab)
         let auto = !matches!(message, Message::Ribbon(_));
         let task = self.handle(message);
-        self.sync_pane();
+        let task = iced::Task::batch([task, self.sync_pane()]);
         self.sync_wl_icon();
         // every model change refreshes the ribbon (enablement, toggle
         // values, contextual-tab availability) — but only when the
@@ -1194,6 +1263,8 @@ impl Explorer {
             }
             Message::Up => match self.cwd.parent().map(Path::to_path_buf) {
                 Some(p) => self.navigate(p),
+                // Windows: up from a drive root is This PC
+                None if cfg!(windows) && self.cwd != Path::new("/") => self.navigate(PathBuf::from("/")),
                 None => iced::Task::none(),
             },
             Message::Refresh => {
@@ -1316,15 +1387,15 @@ impl Explorer {
                 // right-clicks still reach them as usual). The same
                 // holds while a rubber-band drag owns the pointer.
                 if self.menu.is_none() && self.marquee.is_none() {
-                    // TODO(perf): render_hz hover throttle (performance.yaml)
-                    // was here — disabled, see the input_hz note
                     self.hovered = h;
+                    return self.tip_hover(h);
                 }
                 iced::Task::none()
             }
             Message::HoverExit(i) => {
                 if self.menu.is_none() && self.marquee.is_none() && self.hovered == Some(i) {
                     self.hovered = None;
+                    self.tip = None;
                 }
                 iced::Task::none()
             }
@@ -1348,7 +1419,7 @@ impl Explorer {
                         let p = e.path.clone();
                         return self.navigate(p);
                     }
-                    // regular file: the menu.yaml open backend (§5)
+                    // regular file: the menu.yaml open backend
                     if fs::archive::resolve(&self.cwd).is_some() {
                         self.status = "opening inside archives is not supported yet".into();
                     } else if let Err(err) =
@@ -1413,7 +1484,10 @@ impl Explorer {
                 }
                 iced::Task::none()
             }
-            Message::Close => iced::exit(),
+            Message::Close => {
+                self.save_settings();
+                iced::exit()
+            }
 
             Message::CopySelection => {
                 self.copy_or_cut(ClipMode::Copy);
@@ -1511,7 +1585,7 @@ impl Explorer {
                 self.nav_hover = None;
                 self.nav_selected = Some(path.clone());
                 self.menu = Some(crate::menu::Open {
-                    entries: crate::menu::build_nav(&self.menu_cfg),
+                    entries: crate::menu::build_nav(&self.menu_cfg, self.settings.pinned.contains(&path)),
                     x: self.cursor.x,
                     y: self.cursor.y,
                     hover: None,
@@ -1662,33 +1736,11 @@ impl Explorer {
             // IUICommandHandler::Execute round-trip (model/ribbon.rs)
             Message::Ribbon(ev) => self.on_ribbon(ev),
             Message::TransferTo { paths, dest, cut } => {
-                if paths.is_empty() {
-                    return iced::Task::none();
+                if !paths.is_empty() {
+                    self.transfer_to(paths, dest, cut);
                 }
-                if fs::archive::resolve(&self.cwd).is_some() {
-                    self.status = "move/copy inside archives is not supported yet".into();
-                    return iced::Task::none();
-                }
-                // same-folder targets are a pointless "name (2)" no-op —
-                // the same relationship paste and dnd reject
-                let paths: Vec<PathBuf> = paths
-                    .into_iter()
-                    .filter(|p| crate::dnd::sources_fit(std::slice::from_ref(p), &dest))
-                    .collect();
-                if paths.is_empty() {
-                    self.status = "The selection is already in that folder".into();
-                    return iced::Task::none();
-                }
-                self.sched.send(Job::Copy {
-                    sources: paths,
-                    dest_dir: dest,
-                    cut,
-                });
-                self.status = "Copying…".into();
                 iced::Task::none()
             }
-            // ribbon custom command (model/ribbon.rs)
-            Message::RunShell(script) => self.run_shell(script),
             Message::BlockPress(tab) => {
                 // defer: a release in place activates the tab, travel
                 // past the threshold drags the window (resolved in the
@@ -1707,13 +1759,248 @@ impl Explorer {
                 self.apply_sort();
                 iced::Task::none()
             }
+            Message::SetSortDir(asc) => {
+                self.sort_asc = asc;
+                self.apply_sort();
+                iced::Task::none()
+            }
             Message::DeletePermanent => {
+                self.delete_permanent();
+                iced::Task::none()
+            }
+            Message::Dialog(m) => self.dialog_update(m),
+            Message::Noop => iced::Task::none(),
+            Message::CancelOperation => {
+                for o in &self.ops {
+                    self.sched.cancel(o.id);
+                }
+                if !self.ops.is_empty() {
+                    self.status = "Cancelling…".into();
+                }
+                iced::Task::none()
+            }
+            Message::OpenTerminal => self.open_terminal(),
+            Message::CopyPath => {
+                let mut paths = self.selected_paths();
+                if paths.is_empty() {
+                    paths.push(self.cwd.clone());
+                }
+                let text = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
+                self.status = format!("Copied {} path{}", paths.len(), if paths.len() == 1 { "" } else { "s" });
+                iced::clipboard::write(text).map(|_| Message::Noop)
+            }
+            Message::OpenSelection => self.open_selection(None),
+            Message::Undo => {
+                self.undo();
+                iced::Task::none()
+            }
+            Message::Redo => {
+                self.redo();
+                iced::Task::none()
+            }
+            Message::Properties => {
+                self.open_properties();
+                iced::Task::none()
+            }
+            Message::OpenWith => {
+                self.open_with();
+                iced::Task::none()
+            }
+            Message::Print => {
+                let files: Vec<PathBuf> =
+                    self.selected.iter().filter_map(|&i| self.entries.get(i)).filter(|e| !e.is_dir()).map(|e| e.path.clone()).collect();
+                if !files.is_empty() {
+                    self.sched.send(Job::Print(files));
+                }
+                iced::Task::none()
+            }
+            Message::ExtractHere => {
+                self.extract_here();
+                iced::Task::none()
+            }
+            Message::Compress(f) => {
+                self.compress(f);
+                iced::Task::none()
+            }
+            Message::NewTextFile => {
+                self.new_text_file();
+                iced::Task::none()
+            }
+            Message::HideSelected => {
+                self.hide_selected();
+                iced::Task::none()
+            }
+            Message::Pin(target) => {
+                self.pin(target);
+                iced::Task::none()
+            }
+            Message::Unpin(p) => {
+                self.unpin(&p);
+                iced::Task::none()
+            }
+            Message::ToggleExtensions => {
+                self.settings.show_extensions = !self.settings.show_extensions;
+                self.refresh_it_label_lines();
+                iced::Task::none()
+            }
+            Message::TypeAhead(t) => self.type_ahead(t),
+            Message::FocusJump(j) => self.focus_jump(j),
+            Message::NewWindow => {
+                match std::env::current_exe() {
+                    Ok(exe) => {
+                        if let Err(e) = std::process::Command::new(exe).arg(&self.cwd).spawn() {
+                            self.status = format!("New window: {e}");
+                        }
+                    }
+                    Err(e) => self.status = format!("New window: {e}"),
+                }
+                iced::Task::none()
+            }
+            Message::ToggleFullscreen => {
+                self.fullscreen = !self.fullscreen;
+                let mode = if self.fullscreen { iced::window::Mode::Fullscreen } else { iced::window::Mode::Windowed };
+                match self.window {
+                    Some(id) => iced::window::set_mode(id, mode),
+                    None => iced::Task::none(),
+                }
+            }
+            Message::ZoomStep(d) => self.update(Message::WheelZoom(d as f32)),
+            Message::SearchRecursive(r) => {
+                self.search_recursive = r;
+                match self.search.as_ref().map(|s| s.query.clone()) {
+                    Some(q) => self.start_search(q),
+                    None => {}
+                }
+                iced::Task::none()
+            }
+            Message::WatchTick => {
+                // This PC: notice drives being plugged in / removed
+                if self.is_this_pc() {
+                    self.sched.send(Job::Volumes);
+                    return iced::Task::none();
+                }
+                if self.search.is_some() || self.loading || fs::archive::resolve(&self.cwd).is_some() {
+                    return iced::Task::none();
+                }
+                let p = self.cwd.clone();
+                iced::Task::perform(
+                    async move {
+                        let t = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                        (p, t)
+                    },
+                    |(p, t)| Message::DirStamp(p, t),
+                )
+            }
+            Message::DirStamp(p, t) => {
+                if p == self.cwd {
+                    // the first stamp only arms the check
+                    if self.cwd_stamp.is_some() && t != self.cwd_stamp {
+                        self.request_listing();
+                    }
+                    self.cwd_stamp = t;
+                }
+                iced::Task::none()
+            }
+            Message::TipTick => self.tip_tick(),
+            Message::TipInfo(p, x) => {
+                self.tip_info(p, x);
+                iced::Task::none()
+            }
+            Message::PasteLink => {
+                if let Some((_, sources)) = self.clipboard.clone() {
+                    let op = self.sched.next_id();
+                    self.sched.send(Job::Link { op, sources, dest_dir: self.cwd.clone() });
+                    self.op_started(op, fs::OpKind::Link);
+                }
+                iced::Task::none()
+            }
+            Message::ClearSearchHistory => {
+                self.settings.recent_searches.clear();
+                iced::Task::none()
+            }
+            Message::OpenFileLocation => {
+                let Some(p) = self.selected_paths().into_iter().next() else { return iced::Task::none() };
+                let Some(parent) = p.parent().map(PathBuf::from) else { return iced::Task::none() };
+                let task = self.navigate(parent);
+                // the next listing selects it
+                self.pending_select = vec![p];
+                task
+            }
+            Message::MakeExecutable => {
+                let files: Vec<PathBuf> =
+                    self.selected.iter().filter_map(|&i| self.entries.get(i)).filter(|e| !e.is_dir()).map(|e| e.path.clone()).collect();
+                if !files.is_empty() {
+                    self.sched.send(Job::SetAttrs { paths: files, readonly: None, hidden: None, mode: None, exec: Some(true) });
+                }
+                iced::Task::none()
+            }
+            Message::ToggleReadOnly => {
                 let paths = self.selected_paths();
-                if fs::archive::resolve(&self.cwd).is_some() {
-                    self.status = "delete inside archives is not supported yet".into();
-                } else {
-                    self.sched.send(Job::DeletePermanent(paths));
-                    self.status = "Deleting…".into();
+                if let Some(first) = paths.first() {
+                    // follow the first item, like the Properties checkbox
+                    let ro = !std::fs::metadata(first).is_ok_and(|m| m.permissions().readonly());
+                    self.sched.send(Job::SetAttrs { paths, readonly: Some(ro), hidden: None, mode: None, exec: None });
+                }
+                iced::Task::none()
+            }
+            Message::KindFilter(k) => {
+                self.kind_filter = k;
+                match self.search.as_ref().map(|s| s.query.clone()) {
+                    Some(q) => self.start_search(q),
+                    None => self.request_listing(),
+                }
+                iced::Task::none()
+            }
+            Message::OpenSettingsFolder => {
+                if let Some(d) = crate::config::dir() {
+                    let _ = std::fs::create_dir_all(&d);
+                    self.sched.send(Job::OpenDefault(vec![d]));
+                }
+                iced::Task::none()
+            }
+            Message::PlaySelection => {
+                let files: Vec<PathBuf> =
+                    self.selected.iter().filter_map(|&i| self.entries.get(i)).filter(|e| !e.is_dir()).map(|e| e.path.clone()).collect();
+                if !files.is_empty() {
+                    self.sched.send(Job::OpenDefault(files));
+                }
+                iced::Task::none()
+            }
+            Message::Rotate(cw) => {
+                let images: Vec<PathBuf> = self
+                    .selected
+                    .iter()
+                    .filter_map(|&i| self.entries.get(i))
+                    .filter(|e| fs::is_image_name(&e.name) && !e.name.to_lowercase().ends_with(".svg"))
+                    .map(|e| e.path.clone())
+                    .collect();
+                if images.is_empty() {
+                    return iced::Task::none();
+                }
+                iced::Task::perform(
+                    async move {
+                        for p in images {
+                            let img = image::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                            let img = if cw { img.rotate90() } else { img.rotate270() };
+                            img.save(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                        }
+                        Ok(())
+                    },
+                    Message::Rotated,
+                )
+            }
+            Message::Rotated(r) => {
+                if let Err(e) = r {
+                    self.status = format!("Rotate failed: {e}");
+                }
+                // thumbnails and the preview of the rotated files are stale
+                self.pane_key = None;
+                self.request_listing();
+                iced::Task::none()
+            }
+            Message::PreviewLoaded(p, c) => {
+                if self.pane_key.as_ref() == Some(&p) {
+                    self.pane_content = c;
                 }
                 iced::Task::none()
             }
@@ -1731,7 +2018,7 @@ impl Explorer {
             }
             Message::DragCancel => {
                 if self.dnd.active() {
-                    // §5.5: release all drag state, commit nothing
+                    // release all drag state, commit nothing
                     self.dnd.apply(crate::dnd::DragEvent::Cancel);
                     self.dnd.take();
                     self.press = None;
@@ -1843,12 +2130,23 @@ impl Explorer {
                 iced::Task::none()
             }
             Message::Event(e) => {
+                if matches!(
+                    e,
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::WheelScrolled { .. })
+                        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+                ) {
+                    self.tip = None;
+                }
                 // Track the cursor during drags only: idle CursorMoved
                 // events are filtered out of the subscription (see
                 // `drag_live` in main.rs), so this arm only sees them
                 // while a drag is live (plus every non-move event).
                 if let iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) = &e {
                     self.cursor = *position;
+                    // a visible info tip follows the pointer
+                    if let Some(t) = self.tip.as_mut().filter(|t| t.shown) {
+                        t.at = *position;
+                    }
                     // Wayland: a simulated drag that leaves the window
                     // hands off to the compositor drag (grab serial stays
                     // valid for the whole implicit grab); drags that stay
@@ -1934,7 +2232,7 @@ impl Explorer {
                             return self.update(Message::CloseMenu);
                         }
                     }
-                    // external drag-in (§9): only delivered where winit
+                    // external drag-in: only delivered where winit
                     // supports file drops (see dnd::capabilities)
                     iced::Event::Window(iced::window::Event::FileHovered(p)) => {
                         if crate::dnd::capabilities().drag_in {
@@ -1955,12 +2253,7 @@ impl Explorer {
                             ) {
                                 self.status = reason;
                             } else {
-                                self.sched.send(Job::Copy {
-                                    sources: vec![p.clone()],
-                                    dest_dir: self.cwd.clone(),
-                                    cut: false,
-                                });
-                                self.status = "Copying…".into();
+                                self.transfer_to(vec![p.clone()], self.cwd.clone(), false);
                             }
                         }
                     }
@@ -2101,7 +2394,7 @@ impl Explorer {
                     self.shift_held = m.shift();
                     self.alt_held = m.alt();
                     if !ctrl && self.ctrl_held {
-                        // §7: Ctrl released — reset the delta accumulator
+                        // Ctrl released — reset the delta accumulator
                         self.zoom_acc = 0.0;
                         self.zoom_step_at = None;
                     }
@@ -2133,13 +2426,7 @@ impl Explorer {
                         self.search_active = false;
                     }
                 }
-                if let Some(m) = crate::handle_key(
-                    e,
-                    self.renaming.is_some(),
-                    self.menu.is_some(),
-                    self.address_edit.is_some(),
-                    self.search_active,
-                ) {
+                if let Some(m) = self.key_message(&e) {
                     return self.update(m);
                 }
                 iced::Task::none()
@@ -2255,14 +2542,31 @@ impl Explorer {
                 iced::Task::none()
             }
             Message::SearchSubmit => {
-                let q = self.search_text.trim().to_string();
-                if !q.is_empty() {
-                    self.search_query = Some(q);
+                let q = self.search_text.clone();
+                self.start_search(q);
+                iced::Task::none()
+            }
+            // Escape: first leave the search box, then close the results
+            // Escape: leave the box and stop a running search (results
+            // stay); once nothing runs, the next Escape closes the results
+            Message::CancelSearch => {
+                if self.search_active {
+                    self.search_active = false;
+                    self.halt_search();
+                } else if !self.halt_search() {
+                    self.search_text.clear();
+                    self.stop_search(true);
                 }
                 iced::Task::none()
             }
-            Message::CancelSearch => {
+            Message::HaltSearch => {
+                self.halt_search();
+                iced::Task::none()
+            }
+            Message::StopSearch => {
                 self.search_active = false;
+                self.search_text.clear();
+                self.stop_search(true);
                 iced::Task::none()
             }
             Message::BarSplitMove(x) => {
@@ -2332,11 +2636,11 @@ impl Explorer {
                     FsEvent::Volumes(_) => self.request_reveal,
                     _ => false,
                 };
-                self.handle_fs_event(ev);
+                let task = self.handle_fs_event(ev);
                 if pending {
-                    return self.nav_reveal_cwd();
+                    return iced::Task::batch([task, self.nav_reveal_cwd()]);
                 }
-                iced::Task::none()
+                task
             }
         }
     }

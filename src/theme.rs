@@ -75,9 +75,9 @@ pub struct Palette {
     /// ribbon-widget-specific chrome; `ribbon/mod.rs::theme` derives the
     /// rest of the widget theme from the shared tokens above
     pub ribbon: Ribbon,
-    /// SPEC §2.5 dialog tokens (future D1-D6 dialogs)
+    /// SPEC dialog tokens (future D1-D6 dialogs)
     pub dialog: Dialog,
-    /// SPEC §2.7 semantic state colors (progress/paused/error/warning)
+    /// SPEC semantic state colors (progress/paused/error/warning)
     pub state: State,
 }
 
@@ -98,7 +98,7 @@ pub struct Ribbon {
     pub keytip_text: Color,
 }
 
-/// SPEC §2.5 neutral/surface tokens for the file-operation dialogs.
+/// SPEC neutral/surface tokens for the file-operation dialogs.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub struct Dialog {
@@ -116,7 +116,7 @@ pub struct Dialog {
     pub checkbox_fill: Color,
 }
 
-/// SPEC §2.7 semantic state colors — deliberately not accent-derived.
+/// SPEC semantic state colors — deliberately not accent-derived.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub struct State {
@@ -247,9 +247,7 @@ pub fn dark() -> Palette {
 /// User override first, embedded copy as the fallback. The embedded
 /// YAML ships with the binary, so failing to parse it is a build bug.
 fn load() -> Theme {
-    let user = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .map(|h| h.join(".config/explorer/theme.yaml"));
+    let user = crate::config::user_file("theme.yaml");
     if let Some(p) = user
         && let Ok(text) = std::fs::read_to_string(&p)
     {

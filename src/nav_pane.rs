@@ -327,19 +327,57 @@ fn push_tree_node<'a>(
     list
 }
 
-/// Favorites entries: plain shortcuts (no tree expansion), in Win7 order.
-fn favorites() -> Vec<(String, &'static str, Option<PathBuf>)> {    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut favs: Vec<(String, &'static str, Option<PathBuf>)> = vec![
-        ("Home".into(), "home", home.clone()),
-        ("Desktop".into(), "desktop", home.as_ref().map(|h| h.join("Desktop"))),
-        ("Downloads".into(), "downloads", home.as_ref().map(|h| h.join("Downloads"))),
-        ("Recent places".into(), "recent", None),
-    ];
-    // only keep the entries whose target exists
-    favs.retain(|(_, _, target)| match target {
-        Some(p) => p.is_dir(),
-        None => true, // Recent places: placeholder, no backing folder
-    });
+/// A user folder: the XDG location on unix (localized names such as
+/// "Téléchargements"), `home/<fallback>` elsewhere.
+fn special_dir(home: &Path, fallback: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use glib::UserDirectory as U;
+        let kind = match fallback {
+            "Desktop" => Some(U::Desktop),
+            "Documents" => Some(U::Documents),
+            "Downloads" => Some(U::Downloads),
+            "Pictures" => Some(U::Pictures),
+            _ => None,
+        };
+        if let Some(p) = kind.and_then(glib::user_special_dir) {
+            return p;
+        }
+    }
+    home.join(fallback)
+}
+
+/// The standard Quick access folders that exist. Checked once per run:
+/// the nav pane is rebuilt every frame.
+fn standard_folders() -> &'static [(String, &'static str, PathBuf)] {
+    static F: std::sync::OnceLock<Vec<(String, &'static str, PathBuf)>> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let Some(home) = crate::config::home() else { return Vec::new() };
+        [
+            ("Home", "home", home.clone()),
+            ("Desktop", "desktop", special_dir(&home, "Desktop")),
+            ("Documents", "documents", special_dir(&home, "Documents")),
+            ("Downloads", "downloads", special_dir(&home, "Downloads")),
+            ("Pictures", "pictures", special_dir(&home, "Pictures")),
+        ]
+        .into_iter()
+        .filter(|(_, _, p)| p.is_dir())
+        .map(|(n, i, p)| (n.to_string(), i, p))
+        .collect()
+    })
+}
+
+/// Quick access rows: the standard folders, then the user's pins.
+fn favorites() -> Vec<(String, &'static str, Option<PathBuf>)> {
+    let mut favs: Vec<(String, &'static str, Option<PathBuf>)> =
+        standard_folders().iter().map(|(n, i, p)| (n.clone(), *i, Some(p.clone()))).collect();
+    for p in crate::config::pinned() {
+        if favs.iter().any(|(_, _, t)| t.as_ref() == Some(&p)) {
+            continue;
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+        favs.push((name, "folder", Some(p)));
+    }
     favs
 }
 
@@ -491,7 +529,7 @@ pub(crate) fn nav_pane(state: &Explorer, skin: skin::Skin, width: f32) -> Elemen
     let root_open = state.nav.expanded.contains(Path::new("/"));
     list = list.push(tree_item(
         row_w,
-        "Computer".to_string(),
+        if cfg!(windows) { "This PC".to_string() } else { "Computer".to_string() },
         "computer",
         0,
         Some(root_open),
@@ -511,9 +549,13 @@ pub(crate) fn nav_pane(state: &Explorer, skin: skin::Skin, width: f32) -> Elemen
                 continue;
             }
             let label = if v.name.is_empty() { v.mount.display().to_string() } else { v.name.clone() };
-            list = push_tree_node(list, state, &v.mount, label, "drive", 1, row_w, m, skin);
+            let label = crate::this_pc::drive_name(state, &v.mount, &label);
+            list = push_tree_node(list, state, &v.mount, label, crate::this_pc::drive_icon(state, &v.mount), 1, row_w, m, skin);
         }
-        if let Some(kids) = state.nav.children.get(Path::new("/")) {
+        // Windows "/" is This PC (drives only), not the current drive's root
+        if cfg!(not(windows))
+            && let Some(kids) = state.nav.children.get(Path::new("/"))
+        {
             for k in kids {
                 let kicon: &'static str = if k.is_dir() { "folder" } else { "archive" };
                 list = push_tree_node(list, state, &k.path, k.name.clone(), kicon, 1, row_w, m, skin);

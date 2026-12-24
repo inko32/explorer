@@ -1,5 +1,5 @@
 //! File view pane: the 48-step Ctrl+scroll zoom
-//! scale (§3 index map, §8 layout metrics). Index 0 Content, 1 Tiles,
+//! scale (index map, layout metrics). Index 0 Content, 1 Tiles,
 //! 2 Details, 3 List, 4..=14 small icons (name right), 15..=47 icon on
 //! top (name below).
 
@@ -37,7 +37,7 @@ impl iced::advanced::widget::Meta for CtrlZoom<'_> {}
 struct CtrlZoom<'a> {
     content: Element<'a, Message>,
     ctrl: bool,
-    /// §7/§12 NotchDelta, from folder-view.yaml.
+    /// NotchDelta, from folder-view.yaml.
     notch_delta: f32,
 }
 
@@ -109,7 +109,7 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for CtrlZoom<'a> {
             && let iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
             && cursor.is_over(layout.bounds())
         {
-            // §7 wheel delta: one Lines unit = one notch (NotchDelta);
+            // wheel delta: one Lines unit = one notch (NotchDelta);
             // Pixels accumulate as-is. The model accumulates + steps.
             let units = match delta {
                 mouse::ScrollDelta::Lines { y, .. } => *y * self.notch_delta,
@@ -345,8 +345,7 @@ fn marquee_rect(
     borders: [bool; 4],
 ) -> Element<'static, Message> {
     let bw = crate::theme::border_w(1.0);
-    // TEMP(rainbow): let the backdrop pass through (same 0.6
-    // convention as the item chrome border)
+    // debug rainbow: translucent border (same 0.6 as item chrome)
     let border_color = if rainbow {
         Color { a: 0.6, ..skin.sel_border }
     } else {
@@ -399,19 +398,12 @@ fn marquee_rect(
     .boxed()
 }
 
-/// Selection/hover chrome shared by the per-item renderers (§8.4:
-/// rounded rectangle, radius 4).
-/// The chrome paint decision for item `i`: (fill, border color,
-/// border shown). Consumed by both chromes: the container-border one
-/// (item_chrome: Tiles/List/SmallIcon/IconTop) and the line one
-/// (rule_item_chrome: Content/Details, where the "border" is the
-/// item's explicit top/bottom/left/right line widgets — the Content
-/// row's bottom line doubles as the divider and carries this color
-/// whenever the border is shown).
+/// Item `i`'s chrome as (fill, border color, border shown); used by
+/// both `item_chrome` and `rule_item_chrome`.
 fn chrome_paint(state: &Explorer, skin: skin::Skin, i: usize) -> (Color, Color, bool) {
     let selected = state.selected.contains(&i);
     let hovered = state.hovered == Some(i);
-    // §5.1: the item is the innermost drop target under the pointer
+    // the item is the innermost drop target under the pointer
     let targeted = state
         .entries
         .get(i)
@@ -443,10 +435,8 @@ fn chrome_paint(state: &Explorer, skin: skin::Skin, i: usize) -> (Color, Color, 
     } else {
         Color::TRANSPARENT
     };
-    // TEMP(rainbow): solid chrome would hide the rainbow backdrop
-    // rectangle; tint it translucent (same 0.35 convention as the
-    // marquee) so the rainbow passes through. Toggle off = solid
-    // palette colors, identical to the other panes.
+    // debug rainbow: translucent chrome (0.35, like the marquee) so the
+    // backdrop shows through; solid palette colors otherwise
     let bgc = if state.rainbow {
         Color { a: bgc.a * 0.35, ..bgc }
     } else {
@@ -528,37 +518,13 @@ fn item_interactions<'a>(el: Element<'a, Message>, i: usize, state: &'a Explorer
     }
 }
 
-/// The line-based item chrome of the Content and Details views. The
-/// item is NOT a container border; it is assembled from explicit
-/// 1px line widgets (border_w(1.0), the same DPI-unscaled px the old
-/// borders used):
-///
-///   line(top)                       — full item width
-///   leftline | file_content | rightline
-///   line(bottom)                    — full item width
-///
-/// The lines carry the selection / idle-selector / drop-target
-/// border color (the same chrome_paint decision as item_chrome) and
-/// the file_content carries the selection/hover fill. Compact rows
-/// (Details) and Content rows overlap adjacent items by one line px
-/// so the bottom line of one item and the top line of the next
-/// coincide — one shared line; a later item's transparent top line
-/// never erases the line under it. Non-compact Details inserts a
-/// spacer instead, so each item keeps its own pair of lines.
-///
-/// Corner radius: the lines are square widgets, so the configured
-/// corner_radius is SIMULATED instead — every line drops
-/// `corner_radius` px (the literal value, not the DPI-unscaled
-/// border_w) at the two ends it would round off: the top and bottom
-/// lines lose it at the left and right end, the side lines lose it at
-/// the top and bottom. The selection overlay still rounds its redrawn
-/// rectangles by the real radius.
-///
-/// `width` is the item's full width (the side lines sit INSIDE it:
-/// the file_content is `width − 2 line px` wide, exactly where the
-/// container border used to put its content). `idle_bottom` is the
-/// always-drawn bottom-line color when the border is off (the Content
-/// row divider); None hides the idle bottom line (Details).
+/// Item chrome for the Content and Details views, built from four 1px
+/// line widgets around the content instead of a container border:
+/// adjacent rows overlap by one line so neighbors share a single line
+/// (non-compact Details inserts a spacer instead). Rounded corners are
+/// simulated by shortening each line by `corner_radius` at its ends.
+/// `width` includes the side lines; `idle_bottom` is the divider color
+/// drawn when the item has no border (None = no divider).
 fn rule_item_chrome<'a>(
     i: usize,
     content: impl iced::Widget<Message, iced::Theme, iced::Renderer> + 'a,
@@ -662,8 +628,7 @@ fn scheme_border(state: &Explorer, skin: skin::Skin, f: f32) -> Color {
         b: base.b * f,
         a: 1.0,
     };
-    // TEMP(rainbow): match the chrome translucency so the redrawn
-    // border is identical to the one under the fills
+    // debug rainbow: same translucency as the chrome underneath
     if state.rainbow {
         Color { a: c.a * 0.6, ..c }
     } else {
@@ -806,7 +771,7 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
     let cfg = &state.view_cfg;
     let family = cfg.family(state.view_index);
     let total = state.entries.len();
-    let longest = state.entries.iter().map(|e| e.name.chars().count()).max().unwrap_or(0);
+    let longest = state.entries.iter().map(|e| state.display_name(e).chars().count()).max().unwrap_or(0);
     // The strip collapses to 0px when the content fits the viewport
     // (folder view; the nav pane keeps a 1px hairline). Probe with the
     // strip present: collapsing only ever widens/tallies the pane, so
@@ -870,16 +835,10 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
             vs::Family::Content => content_view(state, skin, inner_w),
             vs::Family::Tiles => tiles_view(state, skin, inner_w),
             vs::Family::Details => {
-                // The scrollbar strip belongs at the right edge of the
-                // folder pane, running its full height — not starting
-                // below the column header. So the header overlays the
-                // scrollable's top strip (the content reserves that
-                // strip with a spacer) and the strip sits beside both.
-                // The press catcher covers the header only: the §12 gap
-                // strip below it stays free, so the rubber band can
-                // start there (it must never start on the header
-                // itself — the MarqueeZone clamps its top edge to the
-                // header's lower border)
+                // The header overlays the scrollable's top strip so the
+                // scrollbar runs the full pane height. Its press catcher
+                // covers the header only: the gap below stays free for
+                // the rubber band.
                 let d = &cfg.layouts.details;
                 // cursor_seed covers the whole header (cells and
                 // dropdowns included): the reorder-arm threshold and
@@ -890,17 +849,10 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
                         .on_press(Message::ColumnHeaderPress),
                     Space::new().height(Length::Fixed(d.files_gap)),
                 ];
-                // The strip (rows + header) goes into an outer
-                // horizontal scrollable: when the visible columns are
-                // wider than the pane the whole strip scrolls sideways
-                // and the header titles stay column-aligned. A
-                // horizontal scrollable lays its content out with an
-                // infinite width limit, where Fill resolves to max —
-                // so the stack needs an explicit width: the pane width,
-                // or the column block's natural width when that is
-                // wider (which is exactly when the scrollable can
-                // scroll). It reports only the x offset — the inner
-                // vertical one reports y (see `Message::Scrolled`).
+                // Rows and header scroll sideways together in an outer
+                // horizontal scrollable (x offset; the inner one reports
+                // y). Its infinite width limit needs an explicit width:
+                // max(pane width, natural column width).
                 let natural = state.detail_cfg.files_left
                     + details_cols_w(state)
                     + state.detail_cfg.chrome_pad;
@@ -938,30 +890,40 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
             }
     };
 
-    // a submitted search shows a placeholder line in the folder pane
-    // (real result listing lands later)
-    let body: Element<Message> = if let Some(q) = &state.search_query {
-        column![
-            container(
-                text(format!("Searched for \"{q}\" in {}", state.title()))
-                    .size(cfg.style.font_size)
-                    .color(skin.subtle)
-            )
-            .width(Length::Fill)
-            .padding([4.0, 8.0]),
+    // one-line banner above the items: search progress, or why the
+    // folder shows nothing
+    let banner = if let Some(s) = &state.search {
+        let scope = if s.recursive { "and subfolders" } else { "only" };
+        Some(match (s.done, state.entries.len()) {
+            (false, n) => format!("Searching for \"{}\" in {} {scope}… {n} found", s.query, state.title()),
+            (true, 0) => "No items match your search.".to_string(),
+            (true, n) => format!("{n} results for \"{}\"", s.query),
+        })
+    } else if state.entries.is_empty() && !state.loading {
+        Some(if state.kind_filter.is_some() {
+            "No items match the current filter.".to_string()
+        } else {
+            "This folder is empty.".to_string()
+        })
+    } else {
+        None
+    };
+    let body: Element<Message> = match banner {
+        Some(line) => column![
+            container(text(line).size(cfg.style.font_size).color(skin.subtle))
+                .width(Length::Fill)
+                .padding([4.0, 8.0]),
             body,
         ]
-        .boxed()
-    } else {
-        body
+        .boxed(),
+        None => body,
     };
 
     // The Sensor reports the exact scrollable viewport size (iced's
     // on_scroll stays silent when the content fits, and window resize
     // events carry the WINDOW size — both wrong for the collapse rule).
-    // TEMP: the pane background is 100% transparent; the solid color
-    // now comes from the backdrop rectangle stacked UNDER the pane
-    // (see `pane_backdrop` below)
+    // the pane itself is transparent; its color comes from
+    // `pane_backdrop`, stacked underneath
     let area: Element<Message> = iced::widget::Sensor::new(
         container(body)
             .width(Length::Fill)
@@ -990,7 +952,7 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
         top,
     }.boxed();
     // the empty area of the current directory is a drop target;
-    // the item zones above outrank it by §6
+    // the item zones above outrank it by
     // nesting)
     let area = crate::dnd::drop_zone(
         area,
@@ -1053,18 +1015,12 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
         }
         r.boxed()
     };
-    // Overlay layers on top of the assembled pane, in an ALWAYS-
-    // present Stack: iced rebuilds a widget's whole subtree — fresh
-    // State, scroll offset 0 — whenever the widget TYPE changes at a
-    // tree position, so every type on the scrollable's ancestor chain
-    // (pane → … → scrollable) must stay constant. Each layer is an
-    // inert Space when hidden: toggling rebuilds only that layer's
-    // subtree, never the scrollable's branch.
+    // Overlays live in an always-present Stack (a hidden layer is an
+    // inert Space): iced resets a subtree whenever a widget type changes
+    // at its position, which would lose the scrollable's offset.
     //
-    // Loading layer: opaque, hiding the stale listing that survives a
-    // refresh until the new listing arrives (the old code replaced
-    // the whole body with a plain container, unmounting the
-    // scrollable and resetting its offset).
+    // Loading layer: opaque, hides the stale listing until the new one
+    // arrives.
     let loading_layer: Element<Message> = if state.loading {
         container(
             container(text("Loading…").size(cfg.style.font_size).color(skin.subtle))
@@ -1075,8 +1031,7 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_t: &iced::Theme| container::Style {
-            // solid like the pane backdrop; the TEMP rainbow backdrop
-            // stays visible through the transparent layer
+            // transparent over the debug rainbow, else solid
             background: if state.rainbow {
                 None
             } else {
@@ -1162,10 +1117,8 @@ pub(crate) fn file_view(state: &Explorer, skin: skin::Skin, width: f32) -> Eleme
     }.boxed()
 }
 
-/// TEMP: the solid rectangle drawn UNDER the folder view pane (the
-/// pane background itself is fully transparent, so this shows
-/// through). Normally it is the plain window color; the View-tab
-/// "Rainbow" ribbon button paints it with a rainbow gradient instead.
+/// The rectangle under the (transparent) folder view: the window color,
+/// or the debug rainbow gradient.
 fn pane_backdrop(rainbow: bool, skin: skin::Skin) -> Element<'static, Message> {
     container(Space::new().width(Length::Fill).height(Length::Fill))
         .style(move |_t: &iced::Theme| container::Style {
@@ -1188,8 +1141,8 @@ fn pane_backdrop(rainbow: bool, skin: skin::Skin) -> Element<'static, Message> {
 }
 
 /// The resizer hit target at a column's right edge: a 1px separator
-/// line (§15) widened to 4px for the drag (the extra 3px are
-/// colorless — §10). The reorder drag reserves the same 4px between
+/// line widened to 4px for the drag (the extra 3px are
+/// colorless — ). The reorder drag reserves the same 4px between
 /// headers.
 pub(crate) const COL_RESIZER_W: f32 = 4.0;
 
@@ -1205,7 +1158,7 @@ fn details_visible(state: &Explorer) -> Vec<usize> {
 }
 
 /// Width of the visible Details column block: the column widths plus
-/// a resizer between each pair (§15). Shared by the row builder and
+/// a resizer between each pair. Shared by the row builder and
 /// the selection-border overlay (same geometry).
 fn details_cols_w(state: &Explorer) -> f32 {
     let vis = details_visible(state);
@@ -1226,7 +1179,7 @@ fn details_col_w(state: &Explorer, col: usize) -> f32 {
 
 /// the sort arrow — 9px wide, 5px tall,
 /// sitting on top of the column title, touching the header's top line.
-/// Drawn as an inline SVG so the hover state can tint it blue (§9).
+/// Drawn as an inline SVG so the hover state can tint it blue.
 fn sort_arrow(ascending: bool, w: f32, h: f32, color: Color) -> Element<'static, Message> {
     // a fully transparent color means "hidden" — but hex() drops alpha,
     // so the polygon is omitted instead (the empty svg keeps the space)
@@ -1252,21 +1205,11 @@ fn sort_arrow(ascending: bool, w: f32, h: f32, color: Color) -> Element<'static,
         .boxed()
 }
 
-/// column header. Every visible column is
-/// `16px space + title + fill + 1px line + 15px dropdown button`
-/// (§4/§6), followed by its right-edge resizer (§10/§15). The title
-/// background is fully transparent, 50% blue on hover, 75% while
-/// pressed; the title text is dark blue. The dropdown button and its
-/// separator line are invisible until the column is hovered (they keep
-/// their space). A click sorts, the dropdown opens the filter menu, a
-/// right-click opens the column menu, a drag reorders (Windows header
-/// semantics: the dragged header floats, the others shift aside, the
-/// rows follow on release). The block is as wide as the columns need —
-/// no 100% fill (§7/§10). The first cell's hover box extends
-/// files_left into the §13 left reserve, the last cell's chrome_pad
-/// into the §16 right reserve (its tail carries the column's right
-/// resizer) — the header CONTAINS both reserves; the file items stay
-/// out of them.
+/// The Details column header. Each column is `16px space + title + fill
+/// + 1px line + 15px dropdown button` plus a resizer on its right edge;
+/// the dropdown appears on hover. Click sorts, the dropdown opens the
+/// filter menu, right-click the column menu, drag reorders. The header
+/// spans the left and right reserves that the file rows stay out of.
 fn details_header(state: &Explorer, skin: skin::Skin) -> Element<'static, Message> {
     let d = &state.view_cfg.layouts.details;
     let dc = &state.detail_cfg;
@@ -1286,7 +1229,7 @@ fn details_header(state: &Explorer, skin: skin::Skin) -> Element<'static, Messag
         ];
         cols = cols.push(details_header_cell(state, skin, g, hovered, pressed, true, extra));
         // the last column's resizer lives inside its cell's extended
-        // hover box (the §16 tail)
+        // hover box (the tail)
         if n + 1 < vis.len() {
             cols = cols.push(col_resizer(state, skin, g));
         }
@@ -1300,10 +1243,10 @@ fn details_header(state: &Explorer, skin: skin::Skin) -> Element<'static, Messag
         .boxed()
 }
 
-/// §10/§15: a column's right resizer — the 1px separator line with a
+/// A column's right resizer — the 1px separator line with a
 /// 4px drag target; resizes only its own column. Between columns it
 /// sits in the header row; the LAST column's lives inside its cell's
-/// extended box (the §16 right reserve), so the column's hover tint
+/// extended box (the right reserve), so the column's hover tint
 /// covers it.
 fn col_resizer(state: &Explorer, skin: skin::Skin, g: usize) -> Element<'static, Message> {
     let d = &state.view_cfg.layouts.details;
@@ -1327,16 +1270,10 @@ fn col_resizer(state: &Explorer, skin: skin::Skin, g: usize) -> Element<'static,
     .boxed()
 }
 
-/// One Details column header cell: sort arrow on top (§2), the title,
-/// the 1px line + dropdown button at the right (§5/§6). `hovered` /
-/// `pressed` drive the blue tints; `interactive` wraps the cell in the
-/// sort/right-click mouse_area — the reorder drag renders
-/// non-interactive copies that follow the cursor. `extra` extends the
-/// cell's hover box past the column: [files_left, 0] on the first
-/// column (the §13 reserve), [0, chrome_pad] on the last (the §16
-/// reserve, whose tail carries the column's right resizer). The title
-/// keeps its §4 padding from the COLUMN edge and the sort arrow stays
-/// centered on the column, so the extension shifts neither.
+/// One Details header cell: sort arrow, title, line + dropdown button.
+/// `interactive` = false renders the floating copy during a reorder
+/// drag. `extra` widens the hover box into the left/right reserves
+/// without moving the title or the arrow.
 #[allow(clippy::too_many_arguments)]
 fn details_header_cell(
     state: &Explorer,
@@ -1361,7 +1298,7 @@ fn details_header_cell(
     } else {
         Color::TRANSPARENT
     };
-    // §2: the sort arrow sits ON TOP of the title, centered in the
+    // the sort arrow sits ON TOP of the title, centered in the
     // column (other columns reserve the same 5px so the titles
     // stay aligned)
     let arrow: Element<Message> = if c.sort.is_some() && state.sort == c.sort.unwrap() {
@@ -1372,7 +1309,7 @@ fn details_header_cell(
             .height(Length::Fixed(dc.arrow_h))
             .boxed()
     };
-    // §5/§6: the 1px line + the 15px dropdown button at the right —
+    // the 1px line + the 15px dropdown button at the right —
     // invisible until the column is hovered (space is reserved)
     let dropdown = mouse_area(
         container(sort_arrow(
@@ -1418,7 +1355,7 @@ fn details_header_cell(
         .style(bg(if hovered { skin.subtle } else { Color::TRANSPARENT })),
         dropdown,
     ];
-    // the last column's right resizer lives in the §16 tail, inside
+    // the last column's right resizer lives in the tail, inside
     // the cell's extended hover box
     if extra[1] > 0.0 {
         title_row = title_row.push(col_resizer(state, skin, g));
@@ -1449,18 +1386,11 @@ fn details_header_cell(
     }
 }
 
-/// The header strip while a reorder drag is live: every base header
-/// sits at its reserved slot — animated from the previous slot when
-/// the drag crossed a midpoint — and the dragged header floats at the
-/// cursor on top. Headers only: the rows keep the committed order until
-/// the release commits it. Positions are header-local.
-///
-/// The base headers go into ONE `row!` with relative spacers: the gap
-/// between two base headers is `width + 4px` in every slot layout, so
-/// all spacers stay non-negative while the reservation slides across
-/// the row — a plain row can carry the animation. (A `stack!` cannot:
-/// it sizes itself from its base layer alone and clamps every other
-/// layer to that, crushing the wider pieces.)
+/// The header while a reorder drag is live: the other headers animate
+/// into their slots and the dragged one floats at the cursor; rows keep
+/// the committed order until release. The headers sit in one `row!`
+/// with non-negative spacers (a `stack!` would clamp wider layers to
+/// its base layer).
 fn details_header_drag(
     state: &Explorer,
     skin: skin::Skin,
@@ -1491,7 +1421,7 @@ fn details_header_drag(
     let mut line = row![];
     let mut prev_end = 0.0f32;
     for (n, &g) in base.iter().enumerate() {
-        // the leftmost base header carries the §13 left reserve like
+        // the leftmost base header carries the left reserve like
         // the resting first cell: its box starts files_left BEFORE
         // its slot x (the slot spacing stays `width + 4px`, so the
         // extension never overlaps its neighbor)
@@ -1546,7 +1476,7 @@ fn details_header_drag(
 }
 
 // ---------------------------------------------------------------------------
-// index 0 — Content (§8.1)
+// index 0 — Content
 
 fn content_view(state: &Explorer, skin: skin::Skin, width: f32) -> Element<'_, Message> {
     // the item is row_h tall (top line + file_content + bottom line,
@@ -1596,7 +1526,7 @@ fn content_view(state: &Explorer, skin: skin::Skin, width: f32) -> Element<'_, M
     file_scrollable(rows).boxed()
 }
 
-/// §8.1 Content row: 32px icon, name (semibold) + 2 property lines,
+/// Content row: 32px icon, name (semibold) + 2 property lines,
 /// left-aligned; divider line between rows. The lines around the row
 /// are explicit widgets (rule_item_chrome): the bottom line is the
 /// divider — always drawn (skin.sep), carrying the border color when
@@ -1623,7 +1553,7 @@ fn content_row<'a>(
     let text_w = (width - 2.0 * bw - c.icon - c.icon_text_gap - 2.0 * c.pad_w - 8.0).max(60.0);
     let date = e.modified.map(model::format_date).unwrap_or_default();
     let lines = column![
-        text(text_metrics::ellipsize(&e.name, text_w, c.name_size, semibold))
+        text(text_metrics::ellipsize(state.display_name(e), text_w, c.name_size, semibold))
             .size(c.name_size)
             .font(semibold)
             .color(skin.text)
@@ -1651,7 +1581,7 @@ fn content_row<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// index 1 — Tiles (§8.1)
+// index 1 — Tiles
 
 fn tiles_view(state: &Explorer, skin: skin::Skin, width: f32) -> Element<'_, Message> {
     let t = &state.view_cfg.layouts.tiles;
@@ -1661,7 +1591,7 @@ fn tiles_view(state: &Explorer, skin: skin::Skin, width: f32) -> Element<'_, Mes
     })
 }
 
-/// §8.1 Tiles cell: icon on the left, name + Type + Size (3 lines max).
+/// Tiles cell: icon on the left, name + Type + Size (3 lines max).
 fn tile_cell<'a>(i: usize, e: &Entry, state: &'a Explorer, skin: skin::Skin) -> Element<'a, Message> {
     let t = &state.view_cfg.layouts.tiles;
     let semibold = iced::Font {
@@ -1672,7 +1602,7 @@ fn tile_cell<'a>(i: usize, e: &Entry, state: &'a Explorer, skin: skin::Skin) -> 
     let content = row![
         crate::icon::for_entry(e, t.icon, &skin),
         column![
-            text(text_metrics::ellipsize(&e.name, text_w, t.name_size, semibold))
+            text(text_metrics::ellipsize(state.display_name(e), text_w, t.name_size, semibold))
                 .size(t.name_size)
                 .font(semibold)
                 .color(skin.text),
@@ -1695,27 +1625,21 @@ fn tile_cell<'a>(i: usize, e: &Entry, state: &'a Explorer, skin: skin::Skin) -> 
 }
 
 // ---------------------------------------------------------------------------
-// index 2 — Details (§8.1)
+// index 2 — Details
 
 fn details_view(state: &Explorer, skin: skin::Skin) -> Element<'_, Message> {
     let d = &state.view_cfg.layouts.details;
     // the item is content_h + 2 line px tall: top line, file_content,
     // bottom line (see rule_item_chrome)
     let item_h = state.view_cfg.details_item_h();
-    // the pitch: compact overlaps adjacent items by one line px so
-    // their lines coincide (a shared line — the 1st and 2nd file draw
-    // over the same 1px); non-compact adds the row_gap spacer instead,
-    // so each item keeps its own pair of lines. The rows must land
-    // exactly on the model pitch grid (top + i·pitch) that the
-    // selection overlay and the hit tests use. A Fixed(pitch) wrapper
-    // per row would clamp the Shrink-height item into the slot (a
-    // Fixed length clears the infinite limit), shifting its bottom
-    // line 1 px off the overlay — and spacing(gap) inserts a gap after
-    // EVERY child, so the spacers are shaved by it to compensate
+    // Rows must land on the model's pitch grid (top + i·pitch) used by
+    // the overlay and hit tests: compact rows overlap by one line,
+    // spaced rows get a row_gap spacer (shaved by `spacing`, which
+    // applies after every child).
     let pitch = state.view_cfg.details_pitch(state.details_compact);
     let gap = pitch - item_h;
     let total = state.entries.len();
-    // the content reserves the header strip + the §12 gap (the real
+    // the content reserves the header strip + the gap (the real
     // header overlays the strip)
     let top = d.header_h + d.files_gap;
     let (first, last) = row_window(total, pitch, (state.scroll_y - top).max(0.0), state.viewport_h);
@@ -1763,17 +1687,9 @@ fn details_view(state: &Explorer, skin: skin::Skin) -> Element<'_, Message> {
     file_scrollable(rows).boxed()
 }
 
-/// The focused item's border rectangle, redrawn on top of the rows.
-/// In the shared-line layouts (compact Details, Content) adjacent
-/// items overlap by one line px and a LATER item's top line paints
-/// over the previous item's bottom line — so when the item below the
-/// focused one is selected, the focus rectangle's bottom edge would
-/// show the neighbor's light selection line instead of the focus
-/// color. Redrawing the rectangle last keeps the focus border intact
-/// (same convention as the old selection overlay's focused-rect-last
-/// rule). Hidden while the data-column highlight walks the row (the
-/// column rectangle takes over) and for a drop target (its strong
-/// border wins).
+/// The focused item's border, redrawn above the rows so a selected
+/// neighbor's shared line cannot cover it. Hidden while the data-column
+/// highlight is active and for drop targets.
 #[allow(clippy::too_many_arguments)]
 fn focus_border_overlay<'a>(
     state: &'a Explorer,
@@ -1824,17 +1740,10 @@ fn focus_border_overlay<'a>(
     .boxed()
 }
 
-/// The data-column highlight: a border-only rectangle on the focused
-/// row at the highlighted column — as wide as that column's header,
-/// one row tall. Engaged by Left/Right while the Details idle selector
-/// is shown; purely visual (no selection semantics), so it draws the
-/// same border color as the idle selector. Spacer-positioned like the
-/// selection overlay; the x comes from the column block geometry
-/// (§13/§15). Hidden at the leftmost visible column (whatever the
-/// header order — the whole idle selector covers it), while neither
-/// the idle selector is shown nor a selection exists (the engage
-/// condition), and when the focused row scrolled out of the visible
-/// window.
+/// The data-column highlight (Left/Right in Details): a border around
+/// the focused row's cell in the highlighted column. Visual only.
+/// Hidden on the first column, without the idle selector or a
+/// selection, and when the row is scrolled out of view.
 fn data_selector_border<'a>(
     state: &'a Explorer,
     skin: skin::Skin,
@@ -1918,24 +1827,14 @@ fn file_row<'a>(
             value_cell(&dc.columns[g], e, state, skin, w, content_h)
         };
         cells = cells.push(cell);
-        // between columns: the header's right resizers sit here (§15)
+        // between columns: the header's right resizers sit here
         if n + 1 < vis.len() {
             cells = cells.push(Space::new().width(Length::Fixed(COL_RESIZER_W)).boxed());
         }
     }
-    // §13: the 14px files margin lives OUTSIDE the item chrome — the
-    // column header contains it and the item shifts right past it.
-    // §16: the item's right edge sits at the column block's right
-    // edge; the 4px right reserve belongs to the header, not to the
-    // item. The reserve must be a SIBLING of the item chrome: inside
-    // it the chrome box would still cover the margin (hover/selection
-    // reaching the pane's left edge, doubled by the selection-border
-    // overlay at files_left).
-    //
-    // compact: the line-based chrome (rule_item_chrome) — adjacent
-    // items share their coinciding lines. non-compact: the spacer
-    // between items makes the shared-line structure pointless, so the
-    // item border (item_chrome) is back — a real rounded rectangle.
+    // The left/right reserves are siblings of the chrome, not inside
+    // it, so hover and selection never reach the pane edges. Compact
+    // rows use the shared-line chrome; spaced rows a rounded border.
     let chrome: Element<Message> = if state.details_compact {
         rule_item_chrome(
             i,
@@ -1968,7 +1867,7 @@ fn file_row<'a>(
 
 /// The Details name cell: icon + (elided) name; the renaming row swaps
 /// the name for the edit field. The icon sits text_pad_left into the
-/// column (§4) so it left-aligns with the header title above it —
+/// column so it left-aligns with the header title above it —
 /// like the value cells' text does. `content_h` is the height of the
 /// file_content strip the cell sits in (between the item's lines).
 fn name_cell<'a>(
@@ -2009,7 +1908,7 @@ fn name_cell<'a>(
             })
             .boxed()
     } else {
-        text(text_metrics::ellipsize(&e.name, name_w, font, crate::fonts::primary()))
+        text(text_metrics::ellipsize(state.display_name(e), name_w, font, crate::fonts::primary()))
             .size(font)
             .color(skin.text)
             .boxed()
@@ -2036,7 +1935,7 @@ fn name_cell<'a>(
 }
 
 /// A Details value cell: the column's property text, padded to the
-/// header title (§4). An overlong value is tail-cut with "...".
+/// header title. An overlong value is tail-cut with "...".
 fn value_cell<'a>(
     col: &crate::details_view::ColumnCfg,
     e: &Entry,
@@ -2074,14 +1973,14 @@ fn value_cell<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// index 3 — List (§8.1): name-only columns flowing top to bottom, then
+// index 3 — List: name-only columns flowing top to bottom, then
 // left to right; the pane scrolls horizontally.
 
 fn list_view(state: &Explorer, skin: skin::Skin, width: f32) -> Element<'_, Message> {
     let longest = state
         .entries
         .iter()
-        .map(|e| e.name.chars().count())
+        .map(|e| state.display_name(e).chars().count())
         .max()
         .unwrap_or(0);
     let col_w = state.view_cfg.list_col_w(longest);
@@ -2132,7 +2031,7 @@ fn list_view(state: &Explorer, skin: skin::Skin, width: f32) -> Element<'_, Mess
         .boxed()
 }
 
-/// §8.1 List cell: icon + name on 1 line. The full name is shown (the
+/// List cell: icon + name on 1 line. The full name is shown (the
 /// pane scrolls horizontally); only names over the unit budget
 /// (name_max_units, non-ASCII = 2) are tail-cut with "...". The cell
 /// clips at the column edge.
@@ -2146,7 +2045,7 @@ fn list_cell<'a>(
     let l = &state.view_cfg.layouts.list;
     let content = row![
         crate::icon::for_entry(e, l.icon, &skin),
-        text(truncate_units(&e.name, l.name_max_units))
+        text(truncate_units(state.display_name(e), l.name_max_units))
             .size(state.view_cfg.style.font_size)
             .color(skin.text)
             .wrapping(iced::widget::text::Wrapping::None),
@@ -2167,7 +2066,7 @@ fn list_cell<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// indices 4..=14 — SmallIcon (§8.2): shell icon, name on the right.
+// indices 4..=14 — SmallIcon: shell icon, name on the right.
 
 fn small_icon_cell<'a>(
     i: usize,
@@ -2180,7 +2079,7 @@ fn small_icon_cell<'a>(
     let content = row![
         crate::icon::for_entry(e, s, &skin),
         text(text_metrics::ellipsize(
-            &e.name,
+            state.display_name(e),
             m.label_w,
             state.view_cfg.style.font_size,
             crate::fonts::primary(),
@@ -2203,9 +2102,9 @@ fn small_icon_cell<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// indices 15..=47 — IconTop (§8.3): icon box centered, name below.
+// indices 15..=47 — IconTop: icon box centered, name below.
 
-/// §8.3 icon-top grid with dynamic row heights: the row pitch follows
+/// Icon-top grid with dynamic row heights: the row pitch follows
 /// the tallest label in the row; each item's chrome (border / hover /
 /// selection area) is only as tall as its own label needs.
 fn icon_top_grid_view<'a>(
@@ -2271,7 +2170,7 @@ fn icon_top_cell<'a>(
     s: f32,
     m: &vs::IconTopMetrics,
 ) -> Element<'a, Message> {
-    // §8.3: the label is identical in every item state (hover /
+    // the label is identical in every item state (hover /
     // selected): hard-wrapped at the cell width — filling the
     // selection rectangle — into at most `m.lines` lines, breaking
     // mid-word; when the wrap exceeds the cap, the remainder is joined
@@ -2282,7 +2181,7 @@ fn icon_top_cell<'a>(
     let c = &state.view_cfg.icon_top;
     let own = state.it_label_lines.get(i).copied().unwrap_or(1).max(1) as f32;
     let label = text_metrics::wrap_hard(
-        &e.name,
+        state.display_name(e),
         m.cell_w - c.label_pad,
         m.lines as usize,
         state.view_cfg.style.font_size,

@@ -120,7 +120,7 @@ impl Explorer {
         self.open_column_menu(entries);
     }
 
-    /// The Details column dropdown button: its filter menu (§9). The
+    /// The Details column dropdown button: its filter menu. The
     /// sort entries come first; real filtering is not implemented yet.
     pub(crate) fn column_filter_menu(&mut self, col: usize) {
         let Some(c) = self.detail_cfg.columns.get(col) else { return };
@@ -232,7 +232,7 @@ impl Explorer {
         }
     }
 
-    /// Menu item activated: close the menu, then dispatch (§8: every
+    /// Menu item activated: close the menu, then dispatch (every
     /// command re-validates at execution — the file ops report errors
     /// via the status bar).
     pub(crate) fn menu_dispatch(&mut self, idx: usize) -> iced::Task<Message> {
@@ -337,65 +337,44 @@ impl Explorer {
                 self.status = "Column filtering is not implemented yet".into();
                 iced::Task::none()
             }
-            "open" => {
-                if let Some(p) = open.nav_target {
-                    return self.update(Message::Navigate(p));
-                }
-                // directories navigate (first one); files go to the §5 backend
-                let mut nav = None;
-                let mut files = Vec::new();
-                for &i in &self.selected {
-                    if let Some(e) = self.entries.get(i) {
-                        if (e.is_dir() || fs::archive::is_archive_path(&e.path)) && nav.is_none() {
-                            nav = Some(e.path.clone());
-                        } else if !e.is_dir() {
-                            files.push(e.path.clone());
-                        }
-                    }
-                }
-                if !files.is_empty() {
-                    if fs::archive::resolve(&self.cwd).is_some() {
-                        self.status = "opening inside archives is not supported yet".into();
-                    } else if let Err(e) = crate::menu::open_files(&self.menu_cfg, &files) {
-                        self.status = format!("Open: {e}");
-                    }
-                }
-                if let Some(p) = nav {
-                    return self.navigate(p);
-                }
-                iced::Task::none()
-            }
+            "open" => self.open_selection(open.nav_target),
             "cut" => self.update(Message::CutSelection),
             "copy" => self.update(Message::CopySelection),
             "paste" => self.update(Message::Paste),
             "delete" => self.update(Message::DeleteSelection),
+            "delete_permanent" => self.update(Message::DeletePermanent),
+            "copy_path" => self.update(Message::CopyPath),
+            "open_terminal" => self.update(Message::OpenTerminal),
             "rename" => self.update(Message::RenameSelected),
             "select_all" => self.update(Message::SelectAll),
             "refresh" => self.update(Message::Refresh),
             "new_folder" => self.update(Message::NewFolder),
             "properties" => {
-                self.status = "Properties dialog is not implemented yet".into();
-                iced::Task::none()
+                // a nav row: properties of that location
+                if let Some(p) = open.nav_target {
+                    self.selected.clear();
+                    let _ = self.navigate(p);
+                }
+                self.update(Message::Properties)
             }
-            // §6 placeholder (status notice until the dialog lands)
-            "open_with" => {
-                self.status = "Open with: application selection is not implemented yet".into();
-                iced::Task::none()
-            }
-            "print" => {
-                self.status = "Printing is not configured yet".into();
-                iced::Task::none()
-            }
-            // type-group marker (menu.yaml imagefiles): proves the
-            // menu distinguishes file types; the feature itself is reserved
+            "open_with" => self.update(Message::OpenWith),
+            "print" => self.update(Message::Print),
             "preview" => {
-                self.status = "Preview is not implemented yet".into();
+                if self.pane != crate::pane::Mode::Preview {
+                    return self.update(Message::ToggleSidePane(crate::pane::Mode::Preview));
+                }
                 iced::Task::none()
             }
-            "extract_here" => {
-                self.status = "Extraction is not supported yet".into();
-                iced::Task::none()
-            }
+            "extract_here" => self.update(Message::ExtractHere),
+            "compress_zip" => self.update(Message::Compress(crate::fs::archive::Format::Zip)),
+            "new_text_file" => self.update(Message::NewTextFile),
+            "pin" => self.update(Message::Pin(open.nav_target)),
+            "unpin" => match open.nav_target {
+                Some(p) => self.update(Message::Unpin(p)),
+                None => iced::Task::none(),
+            },
+            "hide" => self.update(Message::HideSelected),
+            "undo" => self.update(Message::Undo),
             "open_new_window" => {
                 // nav menu: the row's path; selection menu: the (single)
                 // selected folder; else the current folder
@@ -420,7 +399,7 @@ impl Explorer {
                 iced::Task::none()
             }
             _ => {
-                // YAML-defined command (§2 dispatcher): argv + paths
+                // YAML-defined command: argv + paths
                 let paths = open
                     .nav_target
                     .map(|p| vec![p])
@@ -435,5 +414,38 @@ impl Explorer {
                 iced::Task::none()
             }
         }
+    }
+}
+
+impl Explorer {
+    /// Open the selection (Enter, context menu "Open"): the first
+    /// folder/archive navigates, files go to the open backend. A nav
+    /// pane target (context menu on a tree row) wins.
+    pub(crate) fn open_selection(&mut self, nav_target: Option<std::path::PathBuf>) -> iced::Task<Message> {
+        if let Some(p) = nav_target {
+            return self.update(Message::Navigate(p));
+        }
+        let mut nav = None;
+        let mut files = Vec::new();
+        for &i in &self.selected {
+            if let Some(e) = self.entries.get(i) {
+                if (e.is_dir() || fs::archive::is_archive_path(&e.path)) && nav.is_none() {
+                    nav = Some(e.path.clone());
+                } else if !e.is_dir() {
+                    files.push(e.path.clone());
+                }
+            }
+        }
+        if !files.is_empty() {
+            if fs::archive::resolve(&self.cwd).is_some() {
+                self.status = "opening inside archives is not supported yet".into();
+            } else if let Err(e) = crate::menu::open_files(&self.menu_cfg, &files) {
+                self.status = format!("Open: {e}");
+            }
+        }
+        if let Some(p) = nav {
+            return self.navigate(p);
+        }
+        iced::Task::none()
     }
 }

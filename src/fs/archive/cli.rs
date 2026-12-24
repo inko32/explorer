@@ -27,6 +27,25 @@ impl ArchiveBackend for SevenZipCli {
         super::is_archive_path(path)
     }
 
+    fn extract(&self, archive: &Path, members: &[String], dst: &Path) -> Result<(), FsError> {
+        let mut out_dir = std::ffi::OsString::from("-o");
+        out_dir.push(dst);
+        let output = Command::new("7z")
+            .arg("x")
+            .arg("-y")
+            .arg(out_dir)
+            .arg("--")
+            .arg(archive)
+            .args(members)
+            .output()
+            .map_err(|e| FsError(format!("7z not available: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(FsError(format!("7z: {}", stderr.trim().lines().next().unwrap_or("error"))));
+        }
+        Ok(())
+    }
+
     fn list(&self, archive: &Path) -> Result<Vec<ArchiveItem>, FsError> {
         let output = Command::new("7z")
             .arg("l")

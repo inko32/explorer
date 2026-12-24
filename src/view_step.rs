@@ -1,16 +1,16 @@
 //! Folder view configuration as data, not code.
 //!
-//! Everything the spec fixes is configurable: the §3/§4 step→size map,
-//! the §3 layout families (per-index ranges), the §5 presets, the §6
-//! enabled mask, the §7 input handling and the §12 tunables, plus the
-//! §8 layout metrics. Loaded from `assets/folder-view.yaml` by
+//! Everything the spec fixes is configurable: the step→size map,
+//! the layout families (per-index ranges), the presets, the
+//! enabled mask, the input handling and the tunables, plus the
+//! Layout metrics. Loaded from `assets/folder-view.yaml` by
 //! [`ViewCfg::load`]; a user copy at ~/.config/explorer/folder-view.yaml
 //! overrides it (same override path as ribbon.yaml). The serde defaults
 //! mirror the shipped yaml.
 
 use serde::Deserialize;
 
-/// §3 step space: 48 indices by default (stable, never renumbered).
+/// Step space: 48 indices by default (stable, never renumbered).
 const DEFAULT_SIZES: [u16; 48] = [
     32, 48, 16, 16, // 0 Content, 1 Tiles, 2 Details, 3 List
     16, 17, 18, 19, 21, 22, 23, 25, 26, 28, 30, // 4..=14 small icons (name right)
@@ -23,22 +23,22 @@ const DEFAULT_SIZES: [u16; 48] = [
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct ViewCfg {
-    /// §4 icon edge length per step index (px at 100% scaling).
+    /// Icon edge length per step index (px at 100% scaling).
     pub sizes: Vec<u16>,
-    /// §5 presets (View menu entries); preset steps can't be disabled.
+    /// Presets (View menu entries); preset steps can't be disabled.
     pub presets: PresetsCfg,
-    /// §6/§12 EnabledMask: bit i = step reachable by Ctrl+Scroll
+    /// EnabledMask: bit i = step reachable by Ctrl+Scroll
     /// (decimal or "0x..." hex).
     pub enabled_mask: MaskRepr,
-    /// §7/§12 input tuning.
+    /// Input tuning.
     pub input: InputCfg,
-    /// §8.1 fixed layouts (their `index` in the step space).
+    /// Fixed layouts (their `index` in the step space).
     pub layouts: LayoutsCfg,
-    /// §8.2 small-icon family (index range + metrics).
+    /// Small-icon family (index range + metrics).
     pub small_icon: SmallIconCfg,
-    /// §8.3 icon-on-top family (index range + metrics).
+    /// Icon-on-top family (index range + metrics).
     pub icon_top: IconTopCfg,
-    /// §8.4 common styling.
+    /// Common styling.
     pub style: StyleCfg,
 }
 
@@ -57,8 +57,8 @@ impl Default for ViewCfg {
     }
 }
 
-/// §5 presets: the View menu / status bar / ribbon view commands point
-/// at these step indices; their bits are forced on in the mask (§6).
+/// Presets: the View menu / status bar / ribbon view commands point
+/// at these step indices; their bits are forced on in the mask.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default)]
 pub struct PresetsCfg {
@@ -87,7 +87,7 @@ impl Default for PresetsCfg {
     }
 }
 
-/// §6 enabled mask as written in the yaml (decimal or hex string).
+/// Enabled mask as written in the yaml (decimal or hex string).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 pub enum MaskRepr {
@@ -117,7 +117,7 @@ impl MaskRepr {
     }
 }
 
-/// §7/§12 input tuning.
+/// Input tuning.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default)]
 pub struct InputCfg {
@@ -128,7 +128,7 @@ pub struct InputCfg {
     pub step_interval_ms: u64,
     /// ScrollDirection: false = wheel up grows the icons (default).
     pub invert_direction: bool,
-    /// §9 zoom animation duration (0 = no animation); parsed, the
+    /// Zoom animation duration (0 = no animation); parsed, the
     /// animation itself is not implemented yet.
     pub anim_ms: u64,
     /// Wheel scroll speed multiplier (explorer extension): the folder
@@ -148,7 +148,7 @@ impl Default for InputCfg {
     }
 }
 
-/// §8.1 fixed layouts, each pinned to its step index.
+/// Fixed layouts, each pinned to its step index.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct LayoutsCfg {
@@ -293,8 +293,8 @@ impl Default for ListCfg {
     }
 }
 
-/// §8.2 small-icon family: `from..=to` in the step space (its end is
-/// the §12 FlipIndex: the label moves below the icon at `to + 1`).
+/// Small-icon family: `from..=to` in the step space (its end is
+/// the FlipIndex: the label moves below the icon at `to + 1`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct SmallIconCfg {
@@ -326,7 +326,7 @@ impl Default for SmallIconCfg {
     }
 }
 
-/// §8.3 icon-on-top family.
+/// Icon-on-top family.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct IconTopCfg {
@@ -373,7 +373,7 @@ impl Default for IconTopCfg {
     }
 }
 
-/// §8.4 common styling.
+/// Common styling.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default)]
 pub struct StyleCfg {
@@ -408,7 +408,7 @@ impl Default for StyleCfg {
     }
 }
 
-/// §3 layout families: a group of steps that share one layout and
+/// Layout families: a group of steps that share one layout and
 /// differ only in size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Family {
@@ -420,7 +420,7 @@ pub enum Family {
     IconTop,
 }
 
-/// §8.2 small-icon cell metrics for icon size s.
+/// Small-icon cell metrics for icon size s.
 pub struct SmallIconMetrics {
     pub cell_w: f32,
     pub cell_h: f32,
@@ -428,7 +428,7 @@ pub struct SmallIconMetrics {
     pub gap: f32,
 }
 
-/// §8.3 icon-on-top cell metrics for icon size s.
+/// Icon-on-top cell metrics for icon size s.
 pub struct IconTopMetrics {
     pub cell_w: f32,
     pub cell_h: f32,
@@ -470,7 +470,7 @@ pub fn label_box_h(lines: f32, block: f32) -> f32 {
     lines * line + (lines - 1.0).max(0.0) * LABEL_LINE_GAP + LABEL_LINE_BOTTOM
 }
 
-/// §8.3 icon-top grid with dynamic row heights: the row pitch follows
+/// Icon-top grid with dynamic row heights: the row pitch follows
 /// the tallest label in the row, while each item's chrome (border /
 /// hover / selection area) is only as tall as its own label needs
 /// (icon + 1..=cap lines). Built from the per-entry label line counts
@@ -492,17 +492,7 @@ impl ViewCfg {
     /// the embedded `assets/folder-view.yaml`; a broken file falls back
     /// to the defaults.
     pub fn load() -> Self {
-        let text = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .and_then(|h| std::fs::read_to_string(h.join(".config/explorer/folder-view.yaml")).ok())
-            .unwrap_or_else(|| include_str!("../assets/folder-view.yaml").to_string());
-        match serde_yaml::from_str::<ViewCfg>(&text) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                eprintln!("folder-view.yaml: {e} — using defaults");
-                ViewCfg::default()
-            }
-        }
+        crate::config::load::<ViewCfg>("folder-view.yaml", include_str!("../assets/folder-view.yaml"))
     }
 
     /// The step space size (indices 0..steps).
@@ -515,7 +505,7 @@ impl ViewCfg {
         self.sizes[(i as usize).min(self.sizes.len().saturating_sub(1))] as f32
     }
 
-    /// The layout family of a step index (§3 index map).
+    /// The layout family of a step index.
     pub fn family(&self, i: u8) -> Family {
         let l = &self.layouts;
         if i == l.content.index {
@@ -533,7 +523,7 @@ impl ViewCfg {
         }
     }
 
-    /// §6: preset steps can't be disabled.
+    /// Preset steps can't be disabled.
     pub fn preset_mask(&self) -> u64 {
         let p = &self.presets;
         [p.content, p.tiles, p.details, p.list, p.small, p.medium, p.large, p.xlarge]
@@ -551,17 +541,17 @@ impl ViewCfg {
         }
     }
 
-    /// Force the preset bits on and drop bits outside the step space (§6).
+    /// Force the preset bits on and drop bits outside the step space.
     pub fn sanitize(&self, mask: u64) -> u64 {
         (mask & self.all_enabled()) | self.preset_mask()
     }
 
-    /// The configured enabled mask (§6/§12 EnabledMask), sanitized.
+    /// The configured enabled mask, sanitized.
     pub fn mask(&self) -> u64 {
         self.sanitize(self.enabled_mask.bits())
     }
 
-    /// §7 scrolling: the next enabled index in the scroll direction.
+    /// Scrolling: the next enabled index in the scroll direction.
     /// Bounds: stops at the first/last index — no wrap-around.
     pub fn next_enabled(&self, i: u8, up: bool) -> u8 {
         let mask = self.mask();
@@ -574,7 +564,7 @@ impl ViewCfg {
         }
     }
 
-    /// §6 saved-index-disabled rule: snap to the nearest enabled index;
+    /// Saved-index-disabled rule: snap to the nearest enabled index;
     /// on a tie pick the smaller one.
     pub fn nearest_enabled(&self, i: u8) -> u8 {
         let mask = self.mask();
@@ -593,7 +583,7 @@ impl ViewCfg {
         }
     }
 
-    /// §10 compatibility: map an external pixel size to the nearest
+    /// Compatibility: map an external pixel size to the nearest
     /// index by size (ties pick the smaller index).
     #[allow(dead_code)] // spec hook: no external pixel-size setting exists yet
     pub fn nearest_by_size(&self, px: u16) -> u8 {
@@ -602,14 +592,14 @@ impl ViewCfg {
             .unwrap_or(0)
     }
 
-    /// §8.1 Details item height: the file_content strip plus the top
+    /// Details item height: the file_content strip plus the top
     /// and bottom line px. The item is assembled from explicit line
     /// widgets, not a container border (see folder::rule_item_chrome).
     pub fn details_item_h(&self) -> f32 {
         self.layouts.details.content_h + 2.0 * crate::theme::border_w(1.0)
     }
 
-    /// §8.1 Content row pitch: row height minus one border px —
+    /// Content row pitch: row height minus one border px —
     /// adjacent rows overlap by one border px so the row divider and
     /// the selection borders share a single line (same convention as
     /// the Details pitch). All scroll math must use the pitch, never
@@ -618,7 +608,7 @@ impl ViewCfg {
         (self.layouts.content.row_h - crate::theme::border_w(1.0)).max(1.0)
     }
 
-    /// §8.1 Details row pitch. Compact: item height minus one line px
+    /// Details row pitch. Compact: item height minus one line px
     /// — adjacent items overlap so the 1st and 2nd file share a single
     /// line. Non-compact: item height plus the row_gap spacer (in
     /// border pixels, through the same DPI unscale as the line px), so
@@ -635,7 +625,7 @@ impl ViewCfg {
         pitch.max(1.0)
     }
 
-    /// §8.2 small-icon cell metrics for icon size s.
+    /// Small-icon cell metrics for icon size s.
     pub fn small_icon(&self, s: f32) -> SmallIconMetrics {
         let c = &self.small_icon;
         let label_w = c.label_w_base + c.label_w_factor * (s - 16.0);
@@ -647,7 +637,7 @@ impl ViewCfg {
         }
     }
 
-    /// §8.3 icon-on-top cell metrics for icon size s.
+    /// Icon-on-top cell metrics for icon size s.
     pub fn icon_top(&self, s: f32) -> IconTopMetrics {
         let c = &self.icon_top;
         let pad = (c.pad_factor * s).floor().max(c.pad_min);
@@ -670,7 +660,7 @@ impl ViewCfg {
         }
     }
 
-    /// §8.3 dynamic row heights from the per-entry label line counts
+    /// Dynamic row heights from the per-entry label line counts
     /// (one per entry, 1..=cap; shorter/defensive input is truncated).
     pub fn icon_top_rows(
         &self,
@@ -710,7 +700,7 @@ impl ViewCfg {
         }
     }
 
-    /// §8.1 List column width: the longest name, capped at ListMaxColW.
+    /// List column width: the longest name, capped at ListMaxColW.
     pub fn list_col_w(&self, longest_name_chars: usize) -> f32 {
         let c = &self.layouts.list;
         (c.col_w_base + longest_name_chars as f32 * c.per_char)
@@ -749,7 +739,7 @@ impl ViewCfg {
         grid_cols(cell_w, gap, (pane_w - self.files_left(index)).max(0.0))
     }
 
-    /// §8.1 List rows per column (columns flow top to bottom, below
+    /// List rows per column (columns flow top to bottom, below
     /// the reserved files_top strip).
     pub fn list_rows_per_col(&self, viewport_h: f32) -> usize {
         (((viewport_h - self.style.top_gap).max(0.0) / self.layouts.list.row_h).floor() as usize)
@@ -759,7 +749,7 @@ impl ViewCfg {
     /// Content extent along the scroll axis (px; y, or x for List) —
     /// drives the scrollbar strip geometry and its collapse rule (the
     /// strip goes away when the content fits the viewport).
-    /// `label_lines` are the §8.3 per-entry label line counts (only
+    /// `label_lines` are the per-entry label line counts (only
     /// read for the icon-top family; pass an empty slice otherwise).
     // metric inputs are independent; the callers (folder view, pane
     // width probe) own them
@@ -813,7 +803,7 @@ impl ViewCfg {
         }
     }
 
-    /// §9 scroll anchor: the item at the viewport's leading edge in the
+    /// Scroll anchor: the item at the viewport's leading edge in the
     /// given layout (`offset` is the scroll y, or x for List).
     // metric inputs are independent; the caller (folder view) owns them
     #[allow(clippy::too_many_arguments)]
@@ -834,7 +824,7 @@ impl ViewCfg {
                 ((offset - self.files_top(index)).max(0.0) / self.content_pitch()).floor() as usize
             }
             Family::Details => {
-                // content starts below the header strip + the §12 gap
+                // content starts below the header strip + the gap
                 let y = (offset - (l.details.header_h + l.details.files_gap)).max(0.0);
                 (y / self.details_pitch(details_compact)).floor() as usize
             }
@@ -867,7 +857,7 @@ impl ViewCfg {
         item.min(n_items.saturating_sub(1))
     }
 
-    /// §9 scroll anchor: the leading-edge offset of an item in the given
+    /// Scroll anchor: the leading-edge offset of an item in the given
     /// layout (y, or x for List).
     // metric inputs are independent; the caller (scroll anchor) owns them
     #[allow(clippy::too_many_arguments)]
@@ -926,7 +916,7 @@ mod tests {
 
     #[test]
     fn size_table_anchors() {
-        // §3 anchor rule: the size doubles about every 11 steps
+        // anchor rule: the size doubles about every 11 steps
         let cfg = ViewCfg::default();
         assert_eq!(cfg.steps(), 48);
         assert_eq!(cfg.sizes[4], 16);
@@ -997,7 +987,7 @@ mod tests {
 
     #[test]
     fn icon_top_rows_follow_the_tallest_label() {
-        // §8.3 dynamic row heights: 4 items, 2 columns; item 2 wraps
+        // dynamic row heights: 4 items, 2 columns; item 2 wraps
         // to 3 lines while the rest stay at 1
         let cfg = ViewCfg::default();
         let s = cfg.icon_px(cfg.presets.medium);

@@ -15,7 +15,7 @@
 //!               recycle=1, theme=dark
 
 use iced::widget::Widget as _;
-mod b64;
+pub(crate) mod b64;
 mod d1;
 mod d2;
 mod d3;

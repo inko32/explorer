@@ -32,7 +32,7 @@ pub struct MenuCfg {
     /// Built-in command defaults (label/shortcut/icon) by command id.
     pub commands: std::collections::BTreeMap<String, CmdDefaults>,
     pub menus: MenusCfg,
-    /// §3.3 file-type groups (a Vec: config order is merge order).
+    /// File-type groups (a Vec: config order is merge order).
     pub file_types: Vec<TypeGroup>,
 }
 
@@ -163,7 +163,7 @@ pub struct ItemSpec {
     /// Bold = the default action (Windows menus bold it).
     pub bold: bool,
     /// What the command supports (default: both). An item that cannot
-    /// operate on the whole selection is hidden (§8).
+    /// operate on the whole selection is hidden.
     pub files: Option<bool>,
     pub dirs: Option<bool>,
     /// Single-object commands (rename) hide for multi-selections.
@@ -172,7 +172,7 @@ pub struct ItemSpec {
     /// (default: before `properties`).
     pub after: Option<String>,
     /// YAML-defined command: argv; the selected paths are appended
-    /// (no shell, §10).
+    /// (no shell).
     pub run: Option<Vec<String>>,
 }
 
@@ -202,26 +202,16 @@ pub const BUILTIN: &[&str] = &[
 ];
 
 impl MenuCfg {
-    /// Load + validate (§9): ~/.config/explorer/menu.yaml overrides the
+    /// Load + validate: ~/.config/explorer/menu.yaml overrides the
     /// embedded copy; a broken file falls back to the defaults. Problems
     /// are reported on stderr and the offending entries are skipped.
     pub fn load() -> Self {
-        let text = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(|h| std::fs::read_to_string(h.join(".config/explorer/menu.yaml")).ok())
-            .unwrap_or_else(|| include_str!("../assets/menu.yaml").to_string());
-        let mut cfg: MenuCfg = match serde_yaml::from_str(&text) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("menu.yaml: {e} — using built-in defaults");
-                MenuCfg::default()
-            }
-        };
+        let mut cfg: MenuCfg = crate::config::load("menu.yaml", include_str!("../assets/menu.yaml"));
         cfg.validate();
         cfg
     }
 
-    /// §9 validation: unknown commands (dropped unless they carry a
+    /// Validation: unknown commands (dropped unless they carry a
     /// `run:` argv), duplicate extensions (first group wins), reserved
     /// detection modes. Warnings go to stderr.
     fn validate(&mut self) {
@@ -283,10 +273,10 @@ impl MenuCfg {
 }
 
 // ---------------------------------------------------------------------------
-// file-type detection (§4)
+// file-type detection
 
 /// Extension of `path` for detection: compound extensions first, then
-/// the final extension, lowercased (§4.2). No file contents are read.
+/// the final extension, lowercased. No file contents are read.
 fn detect_ext(cfg: &MenuCfg, path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     for c in &cfg.settings.compound_extensions {
@@ -298,7 +288,7 @@ fn detect_ext(cfg: &MenuCfg, path: &Path) -> Option<String> {
         .map(|e| format!(".{e}"))
 }
 
-/// §3.3/§4: applicable file-type groups for a selection of FILES
+/// Applicable file-type groups for a selection of FILES
 /// (directories have no type), each group at most once, in config order.
 pub fn groups_for(cfg: &MenuCfg, paths: &[PathBuf]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -309,13 +299,13 @@ pub fn groups_for(cfg: &MenuCfg, paths: &[PathBuf]) -> Vec<String> {
                 .iter()
                 .find(|g| g.extensions.iter().any(|e| e.to_lowercase() == ext))
                 .map(|g| g.name.clone()),
-            // §4.2: extensionless files use the configured fallback
+            // extensionless files use the configured fallback
             // category; unknown extensions stay generic
             None => cfg
                 .group(&cfg.settings.extensionless_group)
                 .map(|g| g.name.clone()),
         };
-        // §3.4: a group is not duplicated because several selected
+        // a group is not duplicated because several selected
         // files belong to it
         if let Some(g) = group
             && !out.contains(&g)
@@ -327,7 +317,7 @@ pub fn groups_for(cfg: &MenuCfg, paths: &[PathBuf]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// menu building (§3.4 composition)
+// menu building
 
 /// A resolved menu entry (what the renderer draws).
 #[derive(Clone, Debug)]
@@ -379,7 +369,7 @@ impl Item {
         item
     }
 
-    /// §8 applicability against the whole selection.
+    /// Applicability against the whole selection.
     fn applies(&self, has_files: bool, has_dirs: bool, n: usize) -> bool {
         (self.files || !has_files)
             && (self.dirs || !has_dirs)
@@ -457,7 +447,7 @@ fn resolve(cfg: &MenuCfg, spec: &ItemSpec) -> Entry {
     })
 }
 
-/// Drop leading/trailing and duplicate separators (§3.4 rule 5).
+/// Drop leading/trailing and duplicate separators.
 fn cleanup(entries: &mut Vec<Entry>) {
     entries.dedup_by(|b, a| matches!(a, Entry::Sep) && matches!(b, Entry::Sep));
     while matches!(entries.first(), Some(Entry::Sep)) {
@@ -468,10 +458,10 @@ fn cleanup(entries: &mut Vec<Entry>) {
     }
 }
 
-/// §3.4 selection menu: the `general` baseline + applicable file-type
+/// Selection menu: the `general` baseline + applicable file-type
 /// group items (deduped by command, inserted after their `after:`
 /// command, default before `properties`), filtered against the whole
-/// selection.
+/// Selection.
 pub fn build_selection(
     cfg: &MenuCfg,
     n: usize,
@@ -488,7 +478,7 @@ pub fn build_selection(
                 continue;
             }
             if entries.iter().any(|e| matches!(e, Entry::Item(i) if i.id == spec.command)) {
-                continue; // §3.4: no duplicates
+                continue; // no duplicates
             }
             let item = resolve(cfg, spec);
             let pos = spec
@@ -534,14 +524,22 @@ pub fn build_archive(cfg: &MenuCfg, n: usize, has_files: bool, has_dirs: bool) -
 }
 
 /// Right-click a navigation pane element.
-pub fn build_nav(cfg: &MenuCfg) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = cfg.menus.nav.iter().map(|s| resolve(cfg, s)).collect();
+/// The navigation pane menu; `pinned` selects which of pin / unpin shows.
+pub fn build_nav(cfg: &MenuCfg, pinned: bool) -> Vec<Entry> {
+    let hidden = if pinned { "pin" } else { "unpin" };
+    let mut entries: Vec<Entry> = cfg
+        .menus
+        .nav
+        .iter()
+        .map(|s| resolve(cfg, s))
+        .filter(|e| !matches!(e, Entry::Item(i) if i.id == hidden))
+        .collect();
     cleanup(&mut entries);
     entries
 }
 
 // ---------------------------------------------------------------------------
-// opening + YAML-defined commands (§5, §10: no shell, paths as argv)
+// opening + YAML-defined commands (no shell, paths as argv)
 
 /// Spawn `argv` with `paths` appended as individual arguments.
 pub fn run_custom(argv: &[String], paths: &[PathBuf]) -> Result<(), String> {
@@ -559,9 +557,9 @@ pub fn run_custom(argv: &[String], paths: &[PathBuf]) -> Result<(), String> {
         .map_err(|e| format!("{prog}: {e}"))
 }
 
-/// §5 open dispatch: kde backend (first configured opener that launches,
+/// Open dispatch: kde backend (first configured opener that launches,
 /// all paths in one call) or the yaml handlers (per extension, paths
-/// grouped per handler — §5.4 per-handler batches).
+/// grouped per handler — per-handler batches).
 pub fn open_files(cfg: &MenuCfg, paths: &[PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Err("nothing to open".into());
@@ -955,7 +953,7 @@ mod tests {
 
     #[test]
     fn group_items_merge_without_duplicates() {
-        // §3.4: imagefiles adds Preview/Print after Open (chained via
+        // imagefiles adds Preview/Print after Open (chained via
         // `after:`); selecting two images must not duplicate anything
         let c = cfg();
         let groups = groups_for(&c, &[PathBuf::from("/a/one.PNG"), PathBuf::from("/b/two.jpg")]);
@@ -967,7 +965,7 @@ mod tests {
             ids.iter().take(3).map(String::as_str).collect::<Vec<_>>(),
             ["open", "preview", "print"]
         );
-        // rename is single-only: hidden for a multi-selection (§8)
+        // rename is single-only: hidden for a multi-selection
         assert!(!ids.contains(&"rename".to_string()));
     }
 

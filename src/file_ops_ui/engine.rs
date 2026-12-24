@@ -33,7 +33,23 @@ pub fn guard_tmp(p: &Path) -> Result<PathBuf, String> {
             other => norm.push(other.as_os_str()),
         }
     }
-    if norm.starts_with(root) {
+    // lexical check first, then resolve symlinks on the longest existing
+    // prefix: a link inside the demo root pointing at $HOME must not
+    // let the sandbox escape
+    let mut existing = norm.clone();
+    let mut rest = PathBuf::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name().map(|n| n.to_os_string()) else { break };
+        rest = Path::new(&name).join(&rest);
+        if !existing.pop() {
+            break;
+        }
+    }
+    let resolved = std::fs::canonicalize(&existing)
+        .map(|c| c.join(&rest))
+        .unwrap_or_else(|_| norm.clone());
+    let root_resolved = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if norm.starts_with(root) && resolved.starts_with(&root_resolved) {
         Ok(norm)
     } else {
         Err(format!(
