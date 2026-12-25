@@ -55,6 +55,20 @@ SB_VER     := 0.4.8
 SB_PATCH   := $(CURDIR)/deps/softbuffer-argb.patch
 SB_OVERLAY := $(TMPROOT)/target/softbuffer-overlay
 
+# --- local xkbcommon-dl overlay ---------------------------------------------
+# winit pulls xkbcommon-dl, which dlopens libxkbcommon.so.0 at runtime for
+# keyboard handling — a runtime dependency the mostly-static dist cannot
+# satisfy by itself. deps/xkbcommon-dl-static.patch adds a `static` feature
+# that binds the same handle structs to a linked libxkbcommon (#[link]
+# block) instead; explorer's Cargo.toml enables it on unix. Same
+# seed-from-registry + git-apply pattern as softbuffer (the overlay is no
+# git repo, so a grep marks the patched state). winit's opt-in x11 feature
+# still dlopens libxkbcommon-x11.so.0 (xkbcommon-dl/x11) — untouched, and
+# irrelevant to the default Wayland-only build.
+XKBDL_VER     := 0.4.2
+XKBDL_PATCH   := $(CURDIR)/deps/xkbcommon-dl-static.patch
+XKBDL_OVERLAY := $(TMPROOT)/target/xkbcommon-dl-overlay
+
 # --- upx (dist compression) -------------------------------------------------
 # dist/dist-static compress the staging binary with upx when COMPRESS != 0.
 # The binary is fetched once from the pinned GitHub release into tmpfs —
@@ -73,7 +87,7 @@ export CARGO_HOME=$(TMPROOT)/cargo
 export RUSTUP_HOME=$(TMPROOT)/rustup
 export PATH := $(TMPROOT)/cargo/bin:$(PATH)
 
-.PHONY: all build check run test dist dist-static clean fmt size setup-toolchain bloat tree clippy clippy-json saferun% static static-sysroot
+.PHONY: all build check run run-static test dist dist-static clean fmt size setup-toolchain bloat tree clippy clippy-json saferun% static static-sysroot
 
 
 all: build
@@ -180,6 +194,34 @@ setup-softbuffer:
 		exit 1; \
 	fi
 
+.PHONY: setup-xkbcommon-dl
+setup-xkbcommon-dl:
+	@if [ ! -f $(XKBDL_OVERLAY)/src/lib.rs ]; then \
+		cache=$$(echo $(CARGO_HOME)/registry/src/*/xkbcommon-dl-$(XKBDL_VER)); \
+		if [ -d "$$cache" ]; then \
+			echo "==> seeding xkbcommon-dl overlay from cargo cache"; \
+			mkdir -p $(XKBDL_OVERLAY); \
+			cp -a "$$cache"/. $(XKBDL_OVERLAY)/; \
+		else \
+			echo "==> xkbcommon-dl $(XKBDL_VER) not in cargo cache; downloading from crates.io"; \
+			mkdir -p $(XKBDL_OVERLAY) $(TMPROOT)/dl; \
+			curl -fL --retry 3 -o $(TMPROOT)/dl/xkbcommon-dl.crate \
+				https://static.crates.io/crates/xkbcommon-dl/xkbcommon-dl-$(XKBDL_VER).crate && \
+			tar -xzf $(TMPROOT)/dl/xkbcommon-dl.crate -C $(XKBDL_OVERLAY) --strip-components=1; \
+		fi; \
+	fi
+	@chmod -R u+w $(XKBDL_OVERLAY)
+	@if grep -q 'static_handle!' $(XKBDL_OVERLAY)/src/lib.rs 2>/dev/null; then \
+		echo "==> xkbcommon-dl overlay already patched"; \
+	elif git -C $(XKBDL_OVERLAY) apply --check $(XKBDL_PATCH) 2>/dev/null; then \
+		git -C $(XKBDL_OVERLAY) apply $(XKBDL_PATCH); \
+		echo "==> applied deps/xkbcommon-dl-static.patch"; \
+	else \
+		echo "==> ERROR: xkbcommon-dl patch does not apply to $(XKBDL_VER)"; \
+		echo "==> bump XKBDL_VER or refresh deps/xkbcommon-dl-static.patch"; \
+		exit 1; \
+	fi
+
 .PHONY: setup-upx
 setup-upx:
 	@if [ ! -x $(UPX_BIN) ]; then \
@@ -200,7 +242,7 @@ setup-upx:
 #
 # `make setup-env` extends this with the tmpfs toolchain for the make flow.
 .PHONY: setup-overlays
-setup-overlays: patch-iced setup-softbuffer
+setup-overlays: patch-iced setup-softbuffer setup-xkbcommon-dl
 	@mkdir -p $(CARGO_TARGET_DIR)
 	@if [ -e target ] && [ ! -L target ]; then \
 		echo "==> ERROR: ./target is a real directory;"; \
@@ -256,9 +298,12 @@ endef
 
 # --- mostly-static build (branch `static`) --------------------------------
 # Goal: the only dynamic deps left are the glibc runtime (libc/libm/
-# libgcc_s/ld-linux) — which the dlopened glibc 7z.so plugin requires
-# anyway. The whole glib stack (gio/glib/gobject/gmodule + pcre2/ffi/z/
-# mount/blkid) links statically against deps/sysroot.
+# ld-linux) — which the dlopened glibc 7z.so plugin requires anyway
+# (libgcc_s is static too, via the sysroot linker-script shim). The whole
+# glib stack (gio/glib/gobject/gmodule + pcre2/ffi/z/mount/blkid) and
+# libxkbcommon link statically against deps/sysroot; winit's xkbcommon-dl
+# keyboard handles bind to the linked copy (overlay `static` feature)
+# instead of dlopening libxkbcommon.so.0.
 # musl is NOT usable here: a static musl binary cannot dlopen at all, and
 # two libcs (musl exe + glibc plugin) clash on the x86-64 TLS layout.
 SYSROOT   ?= $(TMPROOT)/sysroot
@@ -285,9 +330,14 @@ static: setup-env static-sysroot
 	RUSTFLAGS="-L native=$(SYSROOT)/lib -L native=/usr/lib" \
 	CARGO_TARGET_DIR="$(STATIC_TARGET_DIR)" \
 	cargo +$(TOOLCHAIN) build --release --target $(TARGET) $(if $(NO_DEFAULT),--no-default-features,) $(if $(FEATURES),--features $(FEATURES),)
-	@$(STATIC_TARGET_DIR)/$(TARGET)/release/$(BIN) --version >/dev/null 2>&1 || true
 	@echo "==> ldd of the mostly-static binary:"
 	@ldd $(STATIC_TARGET_DIR)/$(TARGET)/release/$(BIN) || true
+
+# run the mostly-static build; takes ARGS like `make run` (the binary has
+# no --version flag — running it just opens the GUI, which is why `static`
+# itself never executes the artifact).
+run-static: static
+	$(STATIC_TARGET_DIR)/$(TARGET)/release/$(BIN) $(ARGS)
 
 # dist variant of the mostly-static build; mirrors `dist` but takes the
 # binary from target-static (same strip/upx staging discipline).

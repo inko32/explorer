@@ -1,0 +1,259 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index dcd6f5d..7cb5949 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -38,5 +38,9 @@ version = "0.2.0"
+ 
+ [features]
+ x11 = []
++# explorer overlay: bind handles to a linked libxkbcommon instead of
++# dlopening it at runtime (mostly-static dist; see
++# deps/xkbcommon-dl-static.patch)
++static = []
+ 
+ [badges]
+diff --git a/src/lib.rs b/src/lib.rs
+index 12fd13b..1f9b733 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,6 +11,7 @@ pub use xkeysym::key as keysyms;
+ use std::os::raw::{c_char, c_int, c_uint, c_void};
+ 
+ use bitflags::bitflags;
++#[cfg(any(not(feature = "static"), feature = "x11"))]
+ use dlib::dlopen_external_library;
+ use log::info;
+ use once_cell::sync::OnceCell;
+@@ -185,6 +186,7 @@ bitflags!(
+     }
+ );
+ 
++#[cfg(not(feature = "static"))]
+ dlopen_external_library!(XkbCommon,
+ functions:
+     fn xkb_keysym_get_name(xkb_keysym_t, *mut c_char, usize) -> c_int,
+@@ -281,6 +283,7 @@ functions:
+ );
+ 
+ // Compose and dead-keys support module
++#[cfg(not(feature = "static"))]
+ dlopen_external_library!(XkbCommonCompose,
+ functions:
+     fn xkb_compose_table_new_from_locale(
+@@ -301,10 +304,12 @@ functions:
+     fn xkb_compose_state_get_one_sym(*mut xkb_compose_state) -> xkb_keysym_t,
+ );
+ 
++#[cfg(not(feature = "static"))]
+ pub fn xkbcommon_handle() -> &'static XkbCommon {
+     xkbcommon_option().expect("Library libxkbcommon.so could not be loaded.")
+ }
+ 
++#[cfg(not(feature = "static"))]
+ pub fn xkbcommon_option() -> Option<&'static XkbCommon> {
+     static XKBCOMMON_OPTION: OnceCell<Option<XkbCommon>> = OnceCell::new();
+     XKBCOMMON_OPTION
+@@ -318,10 +323,12 @@ pub fn xkbcommon_option() -> Option<&'static XkbCommon> {
+         .as_ref()
+ }
+ 
++#[cfg(not(feature = "static"))]
+ pub fn xkbcommon_compose_handle() -> &'static XkbCommonCompose {
+     xkbcommon_compose_option().expect("Could not load compose module from libxkbcommon.so.")
+ }
+ 
++#[cfg(not(feature = "static"))]
+ pub fn xkbcommon_compose_option() -> Option<&'static XkbCommonCompose> {
+     static XKBCOMMON_COMPOSE_OPTION: OnceCell<Option<XkbCommonCompose>> = OnceCell::new();
+     XKBCOMMON_COMPOSE_OPTION
+@@ -356,3 +363,190 @@ where
+     }
+     None
+ }
++
++// --- direct static binding (explorer overlay patch) -------------------------
++//
++// `static` feature: bind the two handle structs directly to a linked
++// libxkbcommon (the #[link] block in `imp` below) instead of dlopening
++// libxkbcommon.so.0 at runtime. This is what allows the mostly-static
++// dist binary to run without libxkbcommon installed (see
++// deps/build-sysroot.sh, which builds the archive, and the Makefile
++// setup-xkbcommon-dl overlay wiring).
++//
++// The structs mirror the dlopen ones field for field; both Symbol<fn> and
++// plain fn pointers are invoked with the same `(handle.func)(args)` syntax,
++// so callers (winit) compile unchanged. The signature lists duplicate the
++// dlopen_external_library! invocations above verbatim - when bumping
++// XKBDL_VER, regenerate both lists together.
++#[cfg(feature = "static")]
++mod imp {
++    #![allow(non_camel_case_types, dead_code, improper_ctypes)]
++    use super::*;
++    use std::os::raw::{c_char, c_int, c_uint, c_void};
++
++    #[link(name = "xkbcommon")]
++    extern "C" {
++        pub fn xkb_keysym_get_name(a0: xkb_keysym_t, a1: *mut c_char, a2: usize) -> c_int;
++        pub fn xkb_keysym_from_name(a0: *const c_char, a1: xkb_keysym_flags) -> xkb_keysym_t;
++        pub fn xkb_keysym_to_utf8(a0: xkb_keysym_t, a1: *mut c_char, a2: usize) -> c_int;
++        pub fn xkb_keysym_to_utf32(a0: xkb_keysym_t) -> u32;
++        pub fn xkb_context_new(a0: xkb_context_flags) -> *mut xkb_context;
++        pub fn xkb_context_ref(a0: *mut xkb_context) -> *mut xkb_context;
++        pub fn xkb_context_unref(a0: *mut xkb_context) -> ();
++        pub fn xkb_context_set_user_data(a0: *mut xkb_context, a1: *mut c_void) -> ();
++        pub fn xkb_context_get_user_data(a0: *mut xkb_context) -> *mut c_void;
++        pub fn xkb_context_include_path_append(a0: *mut xkb_context, a1: *const c_char) -> c_int;
++        pub fn xkb_context_include_path_append_default(a0: *mut xkb_context) -> c_int;
++        pub fn xkb_context_include_path_reset_defaults(a0: *mut xkb_context) -> c_int;
++        pub fn xkb_context_include_path_clear(a0: *mut xkb_context) -> ();
++        pub fn xkb_context_num_include_paths(a0: *mut xkb_context) -> c_uint;
++        pub fn xkb_context_include_path_get(a0: *mut xkb_context, a1: c_uint) -> *const c_char;
++        pub fn xkb_context_set_log_level(a0: *mut xkb_context, a1: xkb_log_level) -> ();
++        pub fn xkb_context_get_log_level(a0: *mut xkb_context) -> xkb_log_level;
++        pub fn xkb_context_set_log_verbosity(a0: *mut xkb_context, a1: c_int) -> ();
++        pub fn xkb_context_get_log_verbosity(a0: *mut xkb_context) -> c_int;
++        pub fn xkb_keymap_new_from_names(a0: *mut xkb_context, a1: *const xkb_rule_names, a2: xkb_keymap_compile_flags) -> *mut xkb_keymap;
++        pub fn xkb_keymap_new_from_string(a0: *mut xkb_context, a1: *const c_char, a2: xkb_keymap_format, a3: xkb_keymap_compile_flags) -> *mut xkb_keymap;
++        pub fn xkb_keymap_new_from_buffer(a0: *mut xkb_context, a1: *const c_char, a2: usize, a3: xkb_keymap_format, a4: xkb_keymap_compile_flags) -> *mut xkb_keymap;
++        pub fn xkb_keymap_ref(a0: *mut xkb_keymap) -> *mut xkb_keymap;
++        pub fn xkb_keymap_unref(a0: *mut xkb_keymap) -> ();
++        pub fn xkb_keymap_get_as_string(a0: *mut xkb_keymap, a1: xkb_keymap_format) -> *const c_char;
++        pub fn xkb_keymap_key_get_syms_by_level(a0: *mut xkb_keymap, a1: xkb_keycode_t, a2: xkb_layout_index_t, a3: xkb_level_index_t, a4: *mut *const xkb_keysym_t) -> c_int;
++        pub fn xkb_keymap_key_repeats(a0: *mut xkb_keymap, a1: xkb_keycode_t) -> c_int;
++        pub fn xkb_keymap_min_keycode(a0: *mut xkb_keymap) -> xkb_keycode_t;
++        pub fn xkb_keymap_max_keycode(a0: *mut xkb_keymap) -> xkb_keycode_t;
++        pub fn xkb_keymap_key_for_each(a0: *mut xkb_keymap, a1: xkb_keymap_key_iter_t, a2: *mut c_void) -> ();
++        pub fn xkb_keymap_num_layouts(a0: *mut xkb_keymap) -> xkb_layout_index_t;
++        pub fn xkb_keymap_num_layouts_for_key(a0: *mut xkb_keymap, a1: xkb_keycode_t) -> xkb_layout_index_t;
++        pub fn xkb_keymap_num_levels_for_key(a0: *mut xkb_keymap, a1: xkb_keycode_t, a2: xkb_layout_index_t) -> xkb_level_index_t;
++        pub fn xkb_keymap_mod_get_name(a0: *mut xkb_keymap, a1: xkb_mod_index_t) -> *const c_char;
++        pub fn xkb_keymap_mod_get_index(a0: *mut xkb_keymap, a1: *const c_char) -> xkb_mod_index_t;
++        pub fn xkb_state_new(a0: *mut xkb_keymap) -> *mut xkb_state;
++        pub fn xkb_state_ref(a0: *mut xkb_state) -> *mut xkb_state;
++        pub fn xkb_state_unref(a0: *mut xkb_state) -> ();
++        pub fn xkb_state_update_mask(a0: *mut xkb_state, a1: xkb_mod_mask_t, a2: xkb_mod_mask_t, a3: xkb_mod_mask_t, a4: xkb_layout_index_t, a5: xkb_layout_index_t, a6: xkb_layout_index_t) -> xkb_state_component;
++        pub fn xkb_state_update_key(a0: *mut xkb_state, a1: xkb_keycode_t, a2: xkb_key_direction) -> xkb_state_component;
++        pub fn xkb_state_key_get_syms(a0: *mut xkb_state, a1: xkb_keycode_t, a2: *const *mut xkb_keysym_t) -> c_int;
++        pub fn xkb_state_key_get_utf8(a0: *mut xkb_state, a1: xkb_keycode_t, a2: *mut c_char, a3: usize) -> c_int;
++        pub fn xkb_state_key_get_utf32(a0: *mut xkb_state, a1: xkb_keycode_t) -> u32;
++        pub fn xkb_state_key_get_one_sym(a0: *mut xkb_state, a1: xkb_keycode_t) -> xkb_keysym_t;
++        pub fn xkb_state_key_get_layout(a0: *mut xkb_state, a1: xkb_keycode_t) -> xkb_layout_index_t;
++        pub fn xkb_state_key_get_level(a0: *mut xkb_state, a1: xkb_keycode_t, a2: xkb_layout_index_t) -> xkb_level_index_t;
++        pub fn xkb_state_mod_name_is_active(a0: *mut xkb_state, a1: *const c_char, a2: xkb_state_component) -> c_int;
++        pub fn xkb_state_mod_index_is_active(a0: *mut xkb_state, a1: xkb_mod_index_t, a2: xkb_state_component) -> c_int;
++        pub fn xkb_state_serialize_mods(a0: *mut xkb_state, a1: xkb_state_component) -> xkb_mod_mask_t;
++        pub fn xkb_state_serialize_layout(a0: *mut xkb_state, a1: xkb_state_component) -> xkb_layout_index_t;
++        pub fn xkb_compose_table_new_from_locale(a0: *mut xkb_context, a1: *const c_char, a2: xkb_compose_compile_flags) -> *mut xkb_compose_table;
++        pub fn xkb_compose_table_unref(a0: *mut xkb_compose_table) -> ();
++        pub fn xkb_compose_state_new(a0: *mut xkb_compose_table, a1: xkb_compose_state_flags) -> *mut xkb_compose_state;
++        pub fn xkb_compose_state_unref(a0: *mut xkb_compose_state) -> ();
++        pub fn xkb_compose_state_feed(a0: *mut xkb_compose_state, a1: xkb_keysym_t) -> xkb_compose_feed_result;
++        pub fn xkb_compose_state_reset(a0: *mut xkb_compose_state) -> ();
++        pub fn xkb_compose_state_get_status(a0: *mut xkb_compose_state) -> xkb_compose_status;
++        pub fn xkb_compose_state_get_utf8(a0: *mut xkb_compose_state, a1: *mut c_char, a2: usize) -> c_int;
++        pub fn xkb_compose_state_get_one_sym(a0: *mut xkb_compose_state) -> xkb_keysym_t;
++    }
++}
++
++#[cfg(feature = "static")]
++macro_rules! static_handle(
++    ($name:ident, functions:
++        $(fn $fname:ident($($farg:ty),*) -> $fret:ty),+,) => (
++        pub struct $name { $(pub $fname: unsafe extern "C" fn($($farg),*) -> $fret),+ }
++        #[allow(clippy::new_without_default)]
++        impl $name {
++            pub fn new() -> Self {
++                Self { $($fname: imp::$fname),+ }
++            }
++        }
++    );
++);
++
++#[cfg(feature = "static")]
++static_handle!(XkbCommon, functions:
++    fn xkb_keysym_get_name(xkb_keysym_t, *mut c_char, usize) -> c_int,
++    fn xkb_keysym_from_name(*const c_char, xkb_keysym_flags) -> xkb_keysym_t,
++    fn xkb_keysym_to_utf8(xkb_keysym_t, *mut c_char, usize) -> c_int,
++    fn xkb_keysym_to_utf32(xkb_keysym_t) -> u32,
++    fn xkb_context_new(xkb_context_flags) -> *mut xkb_context,
++    fn xkb_context_ref(*mut xkb_context) -> *mut xkb_context,
++    fn xkb_context_unref(*mut xkb_context) -> (),
++    fn xkb_context_set_user_data(*mut xkb_context, *mut c_void) -> (),
++    fn xkb_context_get_user_data(*mut xkb_context) -> *mut c_void,
++    fn xkb_context_include_path_append(*mut xkb_context, *const c_char) -> c_int,
++    fn xkb_context_include_path_append_default(*mut xkb_context) -> c_int,
++    fn xkb_context_include_path_reset_defaults(*mut xkb_context) -> c_int,
++    fn xkb_context_include_path_clear(*mut xkb_context) -> (),
++    fn xkb_context_num_include_paths(*mut xkb_context) -> c_uint,
++    fn xkb_context_include_path_get(*mut xkb_context, c_uint) -> *const c_char,
++    fn xkb_context_set_log_level(*mut xkb_context, xkb_log_level) -> (),
++    fn xkb_context_get_log_level(*mut xkb_context) -> xkb_log_level,
++    fn xkb_context_set_log_verbosity(*mut xkb_context, c_int) -> (),
++    fn xkb_context_get_log_verbosity(*mut xkb_context) -> c_int,
++    fn xkb_keymap_new_from_names(*mut xkb_context, *const xkb_rule_names, xkb_keymap_compile_flags) -> *mut xkb_keymap,
++    fn xkb_keymap_new_from_string(*mut xkb_context, *const c_char, xkb_keymap_format, xkb_keymap_compile_flags) -> *mut xkb_keymap,
++    fn xkb_keymap_new_from_buffer(*mut xkb_context, *const c_char, usize, xkb_keymap_format, xkb_keymap_compile_flags) -> *mut xkb_keymap,
++    fn xkb_keymap_ref(*mut xkb_keymap) -> *mut xkb_keymap,
++    fn xkb_keymap_unref(*mut xkb_keymap) -> (),
++    fn xkb_keymap_get_as_string(*mut xkb_keymap, xkb_keymap_format) -> *const c_char,
++    fn xkb_keymap_key_get_syms_by_level(*mut xkb_keymap, xkb_keycode_t, xkb_layout_index_t, xkb_level_index_t, *mut *const xkb_keysym_t) -> c_int,
++    fn xkb_keymap_key_repeats(*mut xkb_keymap, xkb_keycode_t) -> c_int,
++    fn xkb_keymap_min_keycode(*mut xkb_keymap) -> xkb_keycode_t,
++    fn xkb_keymap_max_keycode(*mut xkb_keymap) -> xkb_keycode_t,
++    fn xkb_keymap_key_for_each(*mut xkb_keymap, xkb_keymap_key_iter_t, *mut c_void) -> (),
++    fn xkb_keymap_num_layouts(*mut xkb_keymap) -> xkb_layout_index_t,
++    fn xkb_keymap_num_layouts_for_key(*mut xkb_keymap, xkb_keycode_t) -> xkb_layout_index_t,
++    fn xkb_keymap_num_levels_for_key(*mut xkb_keymap, xkb_keycode_t, xkb_layout_index_t) -> xkb_level_index_t,
++    fn xkb_keymap_mod_get_name(*mut xkb_keymap, xkb_mod_index_t) -> *const c_char,
++    fn xkb_keymap_mod_get_index(*mut xkb_keymap, *const c_char) -> xkb_mod_index_t,
++    fn xkb_state_new(*mut xkb_keymap) -> *mut xkb_state,
++    fn xkb_state_ref(*mut xkb_state) -> *mut xkb_state,
++    fn xkb_state_unref(*mut xkb_state) -> (),
++    fn xkb_state_update_mask(*mut xkb_state, xkb_mod_mask_t, xkb_mod_mask_t, xkb_mod_mask_t, xkb_layout_index_t, xkb_layout_index_t, xkb_layout_index_t) -> xkb_state_component,
++    fn xkb_state_update_key(*mut xkb_state, xkb_keycode_t, xkb_key_direction) -> xkb_state_component,
++    fn xkb_state_key_get_syms(*mut xkb_state, xkb_keycode_t, *const *mut xkb_keysym_t) -> c_int,
++    fn xkb_state_key_get_utf8(*mut xkb_state, xkb_keycode_t, *mut c_char, usize) -> c_int,
++    fn xkb_state_key_get_utf32(*mut xkb_state, xkb_keycode_t) -> u32,
++    fn xkb_state_key_get_one_sym(*mut xkb_state, xkb_keycode_t) -> xkb_keysym_t,
++    fn xkb_state_key_get_layout(*mut xkb_state, xkb_keycode_t) -> xkb_layout_index_t,
++    fn xkb_state_key_get_level(*mut xkb_state, xkb_keycode_t, xkb_layout_index_t) -> xkb_level_index_t,
++    fn xkb_state_mod_name_is_active(*mut xkb_state, *const c_char, xkb_state_component) -> c_int,
++    fn xkb_state_mod_index_is_active(*mut xkb_state, xkb_mod_index_t, xkb_state_component) -> c_int,
++    fn xkb_state_serialize_mods(*mut xkb_state, xkb_state_component) -> xkb_mod_mask_t,
++    fn xkb_state_serialize_layout(*mut xkb_state, xkb_state_component) -> xkb_layout_index_t,
++);
++
++#[cfg(feature = "static")]
++static_handle!(XkbCommonCompose, functions:
++    fn xkb_compose_table_new_from_locale(*mut xkb_context, *const c_char, xkb_compose_compile_flags) -> *mut xkb_compose_table,
++    fn xkb_compose_table_unref(*mut xkb_compose_table) -> (),
++    fn xkb_compose_state_new(*mut xkb_compose_table, xkb_compose_state_flags) -> *mut xkb_compose_state,
++    fn xkb_compose_state_unref(*mut xkb_compose_state) -> (),
++    fn xkb_compose_state_feed(*mut xkb_compose_state, xkb_keysym_t) -> xkb_compose_feed_result,
++    fn xkb_compose_state_reset(*mut xkb_compose_state) -> (),
++    fn xkb_compose_state_get_status(*mut xkb_compose_state) -> xkb_compose_status,
++    fn xkb_compose_state_get_utf8(*mut xkb_compose_state, *mut c_char, usize) -> c_int,
++    fn xkb_compose_state_get_one_sym(*mut xkb_compose_state) -> xkb_keysym_t,
++);
++
++#[cfg(feature = "static")]
++pub fn xkbcommon_handle() -> &'static XkbCommon {
++    static XKBCOMMON: OnceCell<XkbCommon> = OnceCell::new();
++    XKBCOMMON.get_or_init(XkbCommon::new)
++}
++
++#[cfg(feature = "static")]
++pub fn xkbcommon_option() -> Option<&'static XkbCommon> {
++    Some(xkbcommon_handle())
++}
++
++#[cfg(feature = "static")]
++pub fn xkbcommon_compose_handle() -> &'static XkbCommonCompose {
++    static XKBCOMMON_COMPOSE: OnceCell<XkbCommonCompose> = OnceCell::new();
++    XKBCOMMON_COMPOSE.get_or_init(XkbCommonCompose::new)
++}
++
++#[cfg(feature = "static")]
++pub fn xkbcommon_compose_option() -> Option<&'static XkbCommonCompose> {
++    Some(xkbcommon_compose_handle())
++}
